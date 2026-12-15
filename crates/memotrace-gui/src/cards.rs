@@ -636,10 +636,15 @@ pub fn render_message_card_highlighted(
                 let clip = ui.clip_rect();
                 let cy = ui.cursor().top();
                 let near_view = cy >= clip.top() - 600.0 && cy <= clip.bottom() + 600.0;
-                let status = if near_view {
-                    cache.get_file_texture(fpath, xor_hint, 768)
+                let bubble_max_dim: u32 = if ui.ctx().pixels_per_point() > 1.25 {
+                    1024
                 } else {
-                    cache.peek_file_texture(fpath, 768)
+                    768
+                };
+                let status = if near_view {
+                    cache.get_file_texture(fpath, xor_hint, bubble_max_dim)
+                } else {
+                    cache.peek_file_texture(fpath, bubble_max_dim)
                 };
                 match status {
                     ImageStatus::Ready(tex) => {

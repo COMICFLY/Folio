@@ -1873,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "memotrace-gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -3821,7 +3821,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "wx-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "serde",
@@ -3831,7 +3831,7 @@ dependencies = [
 
 [[package]]
 name = "wx-db"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "hex",
@@ -3850,7 +3850,7 @@ dependencies = [
 
 [[package]]
 name = "wx-decrypt"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes",
  "cbc",
@@ -3869,7 +3869,7 @@ dependencies = [
 
 [[package]]
 name = "wx-exporter"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rust_xlsxwriter",
  "serde",
@@ -3881,7 +3881,7 @@ dependencies = [
 
 [[package]]
 name = "wx-media"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rayon",
  "silk-decoder-rs",

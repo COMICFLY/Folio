@@ -277,8 +277,13 @@ pub fn decode_dat_bytes(data: &[u8], xor_key_hint: Option<u8>) -> Result<(Vec<u8
             return decode_dat_v4_bytes(data, &aes_key, effective_xor);
         }
     }
-    // Always prefer header-detected XOR key (handles raw unencrypted images with key=0 as well as
-    // any single-byte XOR key, even if `xor_key_hint` is stale or `Some(0)` on Weixin v4).
+    // Fast path: already plain unencrypted image (common in Weixin v4 `.dat` files)
+    let plain_fmt = detect_image_format(data);
+    if plain_fmt != ImageFormat::Unknown {
+        return Ok((data.to_vec(), plain_fmt));
+    }
+    // Always prefer header-detected XOR key (handles any single-byte XOR key even if
+    // `xor_key_hint` is stale or `Some(0)` on Weixin v4).
     let (key, fmt) = match detect_v3_xor_key(data) {
         Some(pair) => pair,
         None => match xor_key_hint {
@@ -347,11 +352,31 @@ fn decode_dat_v4_bytes(
     let rest = &body[aes_padded_len..];
     let xor_len = xor_size.min(rest.len());
     let raw_len = rest.len() - xor_len;
+    let tail = &rest[raw_len..];
+
+    // Auto-verify / infer the exact tail XOR key from standard image trailers (JPEG EOI / PNG IEND)
+    // so mismatched hints or multi-key histories never corrupt PNG CRCs or JPEG tails.
+    let head_fmt = detect_image_format(&decrypted_head);
+    let effective_tail_xor = if xor_len >= 2 && head_fmt == ImageFormat::Jpg {
+        let k0 = tail[tail.len() - 2] ^ 0xFF;
+        let k1 = tail[tail.len() - 1] ^ 0xD9;
+        if k0 == k1 { k0 } else { xor_key }
+    } else if xor_len >= 8 && head_fmt == ImageFormat::Png {
+        const PNG_IEND: [u8; 8] = [0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82];
+        let k0 = tail[tail.len() - 8] ^ PNG_IEND[0];
+        if (1..8).all(|i| (tail[tail.len() - 8 + i] ^ PNG_IEND[i]) == k0) {
+            k0
+        } else {
+            xor_key
+        }
+    } else {
+        xor_key
+    };
 
     let mut out = Vec::with_capacity(decrypted_head.len() + rest.len());
     out.extend_from_slice(&decrypted_head);
     out.extend_from_slice(&rest[..raw_len]);
-    out.extend(rest[raw_len..].iter().map(|&b| b ^ xor_key));
+    out.extend(tail.iter().map(|&b| b ^ effective_tail_xor));
 
     let fmt = detect_image_format(&out);
     Ok((out, fmt))

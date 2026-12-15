@@ -371,28 +371,28 @@ impl ImageCache {
                     v
                 } else {
                     let mut v = Vec::new();
-                    // Weixin v4: `msg/attach/<dir1>/<YYYY-MM>/Img/<file_name>`
+                    // Weixin v4: prefer HD (`_h.dat`) -> normal (`.dat`) -> thumbnail (`_t.dat`)
                     if !info.dir1.is_empty() && !info.dir2.is_empty() {
-                        v.push(
-                            base.join("msg")
-                                .join("attach")
-                                .join(&info.dir1)
-                                .join(&info.dir2)
-                                .join("Img")
-                                .join(&info.file_name),
-                        );
-                        if let Some(stem) = info.file_name.strip_suffix(".dat") {
-                            v.push(
-                                base.join("msg")
-                                    .join("attach")
-                                    .join(&info.dir1)
-                                    .join(&info.dir2)
-                                    .join("Img")
-                                    .join(format!("{stem}_t.dat")),
-                            );
+                        let img_dir = base
+                            .join("msg")
+                            .join("attach")
+                            .join(&info.dir1)
+                            .join(&info.dir2)
+                            .join("Img");
+                        let base_stem = info
+                            .file_name
+                            .strip_suffix("_t.dat")
+                            .or_else(|| info.file_name.strip_suffix("_h.dat"))
+                            .or_else(|| info.file_name.strip_suffix(".dat"));
+                        if let Some(stem) = base_stem {
+                            v.push(img_dir.join(format!("{stem}_h.dat")));
+                            v.push(img_dir.join(format!("{stem}.dat")));
+                            v.push(img_dir.join(format!("{stem}_t.dat")));
+                        } else {
+                            v.push(img_dir.join(&info.file_name));
                         }
                     }
-                    // WeChat v3: `FileStorage/MsgAttach/...`
+                    // WeChat v3: `FileStorage/MsgAttach/...` (prefer `Image` over `Thumb`)
                     v.push(
                         base.join("FileStorage")
                             .join("MsgAttach")
@@ -487,6 +487,42 @@ impl ImageCache {
     }
 }
 
+/// When a higher-resolution sibling exists on disk (Weixin v4 `_h.dat` / `.dat`, or WeChat v3
+/// `Image/` alongside `Thumb/`), prefer it automatically so previews and lightbox stay sharp.
+fn prefer_hd_variant(path: PathBuf) -> PathBuf {
+    if let (Some(parent), Some(fname)) = (path.parent(), path.file_name().and_then(|s| s.to_str())) {
+        if let Some(stem) = fname
+            .strip_suffix("_t.dat")
+            .or_else(|| fname.strip_suffix(".dat"))
+            && !fname.ends_with("_h.dat")
+        {
+            let hd = parent.join(format!("{stem}_h.dat"));
+            if hd.exists() {
+                return hd;
+            }
+            if fname.ends_with("_t.dat") {
+                let normal = parent.join(format!("{stem}.dat"));
+                if normal.exists() {
+                    return normal;
+                }
+            }
+        }
+    }
+    // WeChat v3: if path points inside `...\Thumb\...`, upgrade to sibling `...\Image\...` if present
+    let s = path.to_string_lossy();
+    if s.contains("\\Thumb\\") || s.contains("/Thumb/") {
+        let upgraded = if s.contains("\\Thumb\\") {
+            PathBuf::from(s.replacen("\\Thumb\\", "\\Image\\", 1))
+        } else {
+            PathBuf::from(s.replacen("/Thumb/", "/Image/", 1))
+        };
+        if upgraded.exists() {
+            return upgraded;
+        }
+    }
+    path
+}
+
 /// Resolve a WeChat `BytesExtra` relative path against `wx_dir` and its parent (`WeChat Files`).
 pub fn resolve_media_path(wx_dir: &str, rel_path: &str) -> Option<PathBuf> {
     if rel_path.is_empty() {
@@ -494,18 +530,18 @@ pub fn resolve_media_path(wx_dir: &str, rel_path: &str) -> Option<PathBuf> {
     }
     let rel = Path::new(rel_path);
     if rel.is_absolute() && rel.exists() {
-        return Some(rel.to_path_buf());
+        return Some(prefer_hd_variant(rel.to_path_buf()));
     }
     if !wx_dir.is_empty() {
         let base = Path::new(wx_dir);
         let c1 = base.join(rel);
         if c1.exists() {
-            return Some(c1);
+            return Some(prefer_hd_variant(c1));
         }
         if let Some(parent) = base.parent() {
             let c2 = parent.join(rel);
             if c2.exists() {
-                return Some(c2);
+                return Some(prefer_hd_variant(c2));
             }
         }
     }
@@ -515,7 +551,7 @@ pub fn resolve_media_path(wx_dir: &str, rel_path: &str) -> Option<PathBuf> {
             .join("WeChat Files")
             .join(rel);
         if docs.exists() {
-            return Some(docs);
+            return Some(prefer_hd_variant(docs));
         }
     }
     None
@@ -527,24 +563,186 @@ pub fn read_decoded_image_bytes(path: &Path, xor_hint: Option<u8>) -> Option<(Ve
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("dat"));
-    if is_dat {
-        let (bytes, fmt) = wx_decrypt::decode_dat_bytes(&raw, xor_hint).ok()?;
-        Some((bytes, fmt.extension()))
+    let (bytes, ext) = if is_dat {
+        let (b, fmt) = wx_decrypt::decode_dat_bytes(&raw, xor_hint).ok()?;
+        (b, fmt.extension())
     } else {
         let fmt = wx_decrypt::detect_image_format(&raw);
-        Some((raw, fmt.extension()))
+        (raw, fmt.extension())
+    };
+    if bytes.starts_with(b"wxgf")
+        && let Some(png) = decode_wxgf_to_png(&bytes)
+    {
+        return Some((png, "png"));
+    }
+    Some((bytes, ext))
+}
+
+/// Extract an Annex-B HEVC bitstream from a WeChat `wxgf` container and decode its first frame
+/// via `ffmpeg` (when available on PATH, with `CREATE_NO_WINDOW` on Windows).
+fn decode_wxgf_to_png(data: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let hevc = extract_wxgf_hevc(data)?;
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "hevc",
+        "-i",
+        "pipe:0",
+        "-frames:v",
+        "1",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "png",
+        "pipe:1",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&hevc);
+    }
+    let out = child.wait_with_output().ok()?;
+    if out.status.success() && out.stdout.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(out.stdout)
+    } else {
+        None
     }
 }
 
+fn extract_wxgf_hevc(data: &[u8]) -> Option<Vec<u8>> {
+    if !data.starts_with(b"wxgf") || data.len() < 24 {
+        return None;
+    }
+    // 1. Direct Annex-B start code followed by HEVC VPS (0x40) or SPS (0x42)
+    for i in 4..data.len().saturating_sub(5) {
+        if data[i] == 0
+            && data[i + 1] == 0
+            && data[i + 2] == 0
+            && data[i + 3] == 1
+            && (data[i + 4] == 0x40 || data[i + 4] == 0x42)
+        {
+            return Some(data[i..].to_vec());
+        }
+    }
+    // 2. Length-prefixed HVCC NAL units (4-byte big-endian length + 0x40 0x01 VPS)
+    for i in 8..data.len().saturating_sub(6) {
+        if data[i] == 0x40 && data[i + 1] == 0x01 && i >= 4 {
+            let nal_len =
+                u32::from_be_bytes([data[i - 4], data[i - 3], data[i - 2], data[i - 1]]) as usize;
+            if nal_len >= 8 && nal_len <= 1024 && i + nal_len <= data.len() {
+                let mut out = Vec::with_capacity(data.len() - (i - 4) + 32);
+                let mut pos = i - 4;
+                while pos + 4 < data.len() {
+                    let len = u32::from_be_bytes([
+                        data[pos],
+                        data[pos + 1],
+                        data[pos + 2],
+                        data[pos + 3],
+                    ]) as usize;
+                    pos += 4;
+                    if len == 0 || pos + len > data.len() {
+                        break;
+                    }
+                    out.extend_from_slice(&[0, 0, 0, 1]);
+                    out.extend_from_slice(&data[pos..pos + len]);
+                    pos += len;
+                }
+                if !out.is_empty() {
+                    return Some(out);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Ordered fallback siblings when a primary `.dat` (e.g. `wxgf` without ffmpeg) cannot be decoded.
+fn sibling_fallback_paths(path: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let (Some(parent), Some(fname)) = (path.parent(), path.file_name().and_then(|s| s.to_str())) {
+        if let Some(stem) = fname.strip_suffix("_h.dat") {
+            let n = parent.join(format!("{stem}.dat"));
+            if n.exists() {
+                out.push(n);
+            }
+            let t = parent.join(format!("{stem}_t.dat"));
+            if t.exists() {
+                out.push(t);
+            }
+        } else if let Some(stem) = fname.strip_suffix(".dat")
+            && !fname.ends_with("_t.dat")
+        {
+            let t = parent.join(format!("{stem}_t.dat"));
+            if t.exists() {
+                out.push(t);
+            }
+        }
+    }
+    let s = path.to_string_lossy();
+    if s.contains("\\Image\\") {
+        let fb = PathBuf::from(s.replacen("\\Image\\", "\\Thumb\\", 1));
+        if fb.exists() {
+            out.push(fb);
+        }
+    } else if s.contains("/Image/") {
+        let fb = PathBuf::from(s.replacen("/Image/", "/Thumb/", 1));
+        if fb.exists() {
+            out.push(fb);
+        }
+    }
+    out
+}
+
 fn decode_image_file(path: &Path, xor_hint: Option<u8>, max_dim: u32) -> Option<ColorImage> {
-    let (bytes, _) = read_decoded_image_bytes(path, xor_hint)?;
-    decode_raw_image(&bytes, max_dim)
+    if let Some((bytes, _)) = read_decoded_image_bytes(path, xor_hint)
+        && let Some(img) = decode_raw_image(&bytes, max_dim)
+    {
+        return Some(img);
+    }
+    for fb in sibling_fallback_paths(path) {
+        if let Some((bytes, _)) = read_decoded_image_bytes(&fb, xor_hint)
+            && let Some(img) = decode_raw_image(&bytes, max_dim)
+        {
+            return Some(img);
+        }
+    }
+    None
 }
 
 fn decode_raw_image(bytes: &[u8], max_dim: u32) -> Option<ColorImage> {
     let img = image::load_from_memory(bytes).ok()?;
-    let resized = if max_dim > 0 && (img.width() > max_dim || img.height() > max_dim) {
-        img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3)
+    let (w, h) = (img.width(), img.height());
+    let resized = if max_dim > 0 && (w > max_dim || h > max_dim) {
+        // For tall/wide screenshots, keep the short side crisp (up to 512px) while
+        // respecting the 4096px GPU texture limit so narrow text isn't crushed.
+        let long = w.max(h) as f32;
+        let short = w.min(h) as f32;
+        let eff_max = if short > 0.0 && (long / short) > 2.2 {
+            let target_short = short.min(512.0);
+            let needed_long = (target_short * (long / short)).ceil() as u32;
+            needed_long.max(max_dim).min(4096)
+        } else {
+            max_dim
+        };
+        if w > eff_max || h > eff_max {
+            img.resize(eff_max, eff_max, image::imageops::FilterType::Lanczos3)
+        } else {
+            img
+        }
     } else {
         img
     };
