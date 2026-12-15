@@ -1,0 +1,21 @@
+[package]
+name = "memotrace-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+wx-core = { path = "../wx-core" }
+wx-db = { path = "../wx-db" }
+wx-decrypt = { path = "../wx-decrypt" }
+wx-exporter = { path = "../wx-exporter" }
+
+[dev-dependencies]
+tower.workspace = true

@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MemoTrace Rust · 本地微信记录工具</title>
+  <style>
+    :root {
+      --bg: #f3f4f6; --surface: #ffffff; --sidebar: #2e2e2e; --accent: #07c160;
+      --accent-hover: #06ad56; --border: #e5e7eb; --text: #1f2937; --muted: #6b7280;
+      --bubble-me: #95ec69; --bubble-other: #ffffff;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; overflow: hidden; }
+    nav { width: 68px; background: var(--sidebar); display: flex; flex-direction: column; align-items: center; padding: 16px 0; gap: 12px; color: #9ca3af; }
+    .nav-btn { width: 44px; height: 44px; border-radius: 10px; border: none; background: transparent; color: inherit; cursor: pointer; font-size: 13px; display: flex; align-items: center; justify-content: center; transition: .15s; }
+    .nav-btn.active, .nav-btn:hover { background: rgba(7,193,96,.2); color: #07c160; }
+    .brand { font-weight: 700; font-size: 14px; color: #07c160; margin-bottom: 8px; }
+    main { flex: 1; display: flex; height: 100vh; overflow: hidden; }
+    .pane { display: none; width: 100%; height: 100%; }
+    .pane.active { display: flex; }
+    /* Chat layout */
+    .contact-col { width: 290px; background: #f8f9fa; border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+    .search-box { padding: 12px; border-bottom: 1px solid var(--border); }
+    .search-box input { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
+    .contact-list { flex: 1; overflow-y: auto; }
+    .contact-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; cursor: pointer; border-bottom: 1px solid #f0f0f0; }
+    .contact-item:hover, .contact-item.active { background: #e8f5ee; }
+    .avatar { width: 38px; height: 38px; border-radius: 6px; background: #d1fae5; color: #047857; display: flex; align-items: center; justify-content: center; font-weight: 600; flex-shrink: 0; overflow: hidden; }
+    .avatar img { width: 100%; height: 100%; object-fit: cover; }
+    .c-meta { overflow: hidden; }
+    .c-name { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .c-id { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chat-col { flex: 1; display: flex; flex-direction: column; background: #ededed; }
+    .chat-header { height: 56px; background: #f7f7f7; border-bottom: 1px solid var(--border); padding: 0 20px; display: flex; align-items: center; justify-content: space-between; }
+    .chat-body { flex: 1; overflow-y: auto; padding: 18px 24px; display: flex; flex-direction: column; gap: 12px; }
+    .msg-row { display: flex; flex-direction: column; max-width: 72%; }
+    .msg-row.me { align-self: flex-end; align-items: flex-end; }
+    .msg-meta { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+    .bubble { padding: 9px 13px; border-radius: 8px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; background: var(--bubble-other); box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+    .msg-row.me .bubble { background: var(--bubble-me); }
+    /* Generic cards */
+    .scroll-page { flex: 1; overflow-y: auto; padding: 28px; display: flex; flex-direction: column; gap: 20px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
+    .card h2 { font-size: 16px; margin-bottom: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+    .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+    .stat { background: #f9fafb; border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+    .stat .val { font-size: 24px; font-weight: 700; color: var(--accent); }
+    .stat .lbl { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+    input[type=text], input[type=password], select, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
+    button.primary { background: var(--accent); color: #fff; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; }
+    button.primary:hover { background: var(--accent-hover); }
+    button.secondary { background: #fff; border: 1px solid var(--border); padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+    .bar-row { display: flex; align-items: center; gap: 8px; margin: 4px 0; font-size: 12px; }
+    .bar-track { flex: 1; height: 10px; background: #e5e7eb; border-radius: 5px; overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--accent); }
+    .tag { display: inline-block; padding: 3px 8px; background: #ecfdf5; color: #065f46; border-radius: 99px; font-size: 12px; margin: 3px; }
+    pre.log { background: #111827; color: #d1fae5; padding: 12px; border-radius: 8px; font-size: 12px; max-height: 220px; overflow: auto; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <nav>
+    <div class="brand">MT</div>
+    <button class="nav-btn active" onclick="switchPane('chat', this)">聊天</button>
+    <button class="nav-btn" onclick="switchPane('stats', this)">统计</button>
+    <button class="nav-btn" onclick="switchPane('export', this)">导出</button>
+    <button class="nav-btn" onclick="switchPane('tools', this)">工具</button>
+    <button class="nav-btn" onclick="switchPane('ai', this)">AI</button>
+    <button class="nav-btn" onclick="switchPane('settings', this)">设置</button>
+    <button class="nav-btn" style="margin-top:auto;color:#f87171;" onclick="shutdownApp()">退出</button>
+  </nav>
+
+  <main>
+    <!-- Chat Pane -->
+    <section id="pane-chat" class="pane active">
+      <div class="contact-col">
+        <div class="search-box">
+          <input id="contact-filter" type="text" placeholder="搜索联系人 / wxid..." oninput="renderContacts()" />
+        </div>
+        <div id="contact-list" class="contact-list"></div>
+      </div>
+      <div class="chat-col">
+        <div class="chat-header">
+          <div>
+            <strong id="chat-title">请选择联系人</strong>
+            <span id="chat-count" style="font-size:12px;color:#6b7280;margin-left:8px;"></span>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <input id="kw-input" type="text" placeholder="搜索消息关键词" style="width:180px;" />
+            <button class="secondary" onclick="runSearch()">搜索</button>
+            <button class="primary" onclick="quickExportHtml()">导出 HTML</button>
+          </div>
+        </div>
+        <div id="chat-body" class="chat-body">
+          <div style="color:#6b7280;margin:auto;">请先在左侧选择联系人，或在「设置」中配置已解密的微信数据库目录。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Stats Pane -->
+    <section id="pane-stats" class="pane">
+      <div class="scroll-page">
+        <div class="card">
+          <h2>年度 / 联系人聊天统计与词频分析 (jieba-rs)</h2>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <input id="stats-wxid" type="text" placeholder="输入或从聊天页选择联系人 wxid" />
+            <button class="primary" onclick="loadStats()">生成报告</button>
+          </div>
+        </div>
+        <div id="stats-output" class="grid-2"></div>
+      </div>
+    </section>
+
+    <!-- Export Pane -->
+    <section id="pane-export" class="pane">
+      <div class="scroll-page">
+        <div class="card" style="max-width:640px;">
+          <h2>多格式聊天记录导出</h2>
+          <label>联系人 wxid</label>
+          <input id="exp-wxid" type="text" placeholder="wxid_..." />
+          <label>导出格式</label>
+          <select id="exp-format">
+            <option value="html">HTML（交互式网页，兼容原版模板）</option>
+            <option value="pdf">PDF（无头 Edge/Chrome 打印）</option>
+            <option value="docx">DOCX（Word 文档）</option>
+            <option value="xlsx">XLSX（Excel 表格）</option>
+            <option value="csv">CSV（UTF-8 BOM）</option>
+            <option value="md">Markdown（按年/月/日分组）</option>
+            <option value="json">JSON（原始结构化数据）</option>
+            <option value="txt">TXT（纯文本）</option>
+            <option value="ai-txt">AI-TXT（大模型对话语料格式）</option>
+          </select>
+          <label>输出目录（留空使用默认配置）</label>
+          <input id="exp-out" type="text" placeholder="./data/export" />
+          <div style="margin-top:16px;">
+            <button class="primary" onclick="doExport()">开始导出</button>
+          </div>
+          <pre id="exp-log" class="log" style="display:none;"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tools Pane -->
+    <section id="pane-tools" class="pane">
+      <div class="scroll-page">
+        <div class="grid-2">
+          <div class="card">
+            <h2>1. 检测本机运行中的微信</h2>
+            <p style="font-size:13px;color:#6b7280;margin-bottom:12px;">通过 Win32 API 枚举 WeChat.exe (v3) / Weixin.exe (v4) 并尝试匹配偏移表。</p>
+            <button class="primary" onclick="detectWeChat()">检测微信进程</button>
+            <pre id="detect-log" class="log" style="display:none;"></pre>
+          </div>
+          <div class="card">
+            <h2>2. 批量解密微信数据库 (v3 / v4)</h2>
+            <label>版本</label>
+            <select id="dec-ver"><option value="v3">WeChat v3 (SQLCipher 3)</option><option value="v4">WeChat v4 (SQLCipher 4)</option></select>
+            <label>64 位 Hex 密钥</label>
+            <input id="dec-key" type="password" placeholder="64 hex chars" />
+            <label>加密数据库目录</label>
+            <input id="dec-src" type="text" placeholder="C:\...\Msg" />
+            <label>输出目录</label>
+            <input id="dec-dst" type="text" placeholder="d:\MemoTrace\decrypted_db" />
+            <div style="margin-top:12px;"><button class="primary" onclick="doDecryptDb()">并行解密</button></div>
+            <pre id="dec-log" class="log" style="display:none;"></pre>
+          </div>
+          <div class="card">
+            <h2>3. 批量解密 .dat 图片</h2>
+            <label>源目录</label>
+            <input id="dat-src" type="text" placeholder="FileStorage\MsgAttach" />
+            <label>输出目录</label>
+            <input id="dat-dst" type="text" placeholder="./data/images" />
+            <div style="margin-top:12px;"><button class="primary" onclick="doDecryptDat()">并行解码</button></div>
+            <pre id="dat-log" class="log" style="display:none;"></pre>
+          </div>
+          <div class="card">
+            <h2>4. 增量合并历史数据库</h2>
+            <label>待合入的已解密数据库目录</label>
+            <input id="merge-src" type="text" placeholder="d:\backup\Msg" />
+            <div style="margin-top:12px;"><button class="primary" onclick="doMerge()">执行增量合并</button></div>
+            <pre id="merge-log" class="log" style="display:none;"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- AI Pane -->
+    <section id="pane-ai" class="pane">
+      <div class="scroll-page">
+        <div class="card" style="max-width:760px;">
+          <h2>AI 聊天分析助手（兼容 OpenAI 接口）</h2>
+          <label>关联联系人 wxid（自动注入最近 40 条记录作为上下文）</label>
+          <input id="ai-wxid" type="text" />
+          <label>提问内容</label>
+          <textarea id="ai-prompt" rows="3" placeholder="例如：总结我们最近讨论的重点事项..."></textarea>
+          <div style="margin-top:12px;"><button class="primary" onclick="askAi()">发送</button></div>
+          <pre id="ai-reply" class="log" style="display:none;white-space:pre-wrap;"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Settings Pane -->
+    <section id="pane-settings" class="pane">
+      <div class="scroll-page">
+        <div class="card" style="max-width:640px;">
+          <h2>应用配置</h2>
+          <label>已解密微信数据库目录 (db_dir)</label>
+          <input id="cfg-db" type="text" />
+          <label>微信原始数据目录 (wx_dir)</label>
+          <input id="cfg-wx" type="text" />
+          <label>默认导出目录 (output_dir)</label>
+          <input id="cfg-out" type="text" />
+          <label>模板与资源目录 (resources_dir)</label>
+          <input id="cfg-res" type="text" />
+          <label>OpenAI Base URL</label>
+          <input id="cfg-oai-url" type="text" />
+          <label>OpenAI API Key</label>
+          <input id="cfg-oai-key" type="password" />
+          <label>OpenAI Model</label>
+          <input id="cfg-oai-model" type="text" />
+          <div style="margin-top:16px;"><button class="primary" onclick="saveSettings()">保存并重新加载数据库</button></div>
+          <pre id="cfg-log" class="log" style="display:none;"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let allContacts = [];
+    let currentWxid = '';
+
+    function switchPane(name, btn) {
+      document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('pane-' + name).classList.add('active');
+      if (btn) btn.classList.add('active');
+      if (currentWxid) {
+        ['stats-wxid', 'exp-wxid', 'ai-wxid'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el && !el.value) el.value = currentWxid;
+        });
+      }
+    }
+
+    async function init() {
+      const cfg = await (await fetch('/api/config')).json();
+      document.getElementById('cfg-db').value = cfg.db_dir || '';
+      document.getElementById('cfg-wx').value = cfg.wx_dir || '';
+      document.getElementById('cfg-out').value = cfg.output_dir || '';
+      document.getElementById('cfg-res').value = cfg.resources_dir || '';
+      document.getElementById('cfg-oai-url').value = cfg.openai_base_url || '';
+      document.getElementById('cfg-oai-key').value = cfg.openai_api_key || '';
+      document.getElementById('cfg-oai-model').value = cfg.openai_model || '';
+      await loadContacts();
+    }
+
+    async function loadContacts() {
+      allContacts = await (await fetch('/api/contacts')).json();
+      renderContacts();
+    }
+
+    function renderContacts() {
+      const q = (document.getElementById('contact-filter').value || '').toLowerCase();
+      const box = document.getElementById('contact-list');
+      box.innerHTML = '';
+      allContacts.filter(c => {
+        const name = (c.remark || c.nickname || c.wxid).toLowerCase();
+        return !q || name.includes(q) || c.wxid.toLowerCase().includes(q);
+      }).slice(0, 300).forEach(c => {
+        const name = c.remark || c.nickname || c.wxid;
+        const div = document.createElement('div');
+        div.className = 'contact-item' + (c.wxid === currentWxid ? ' active' : '');
+        div.onclick = () => selectContact(c.wxid, name);
+        div.innerHTML = `<div class="avatar"><img src="/api/avatar/${encodeURIComponent(c.wxid)}" onerror="this.style.display='none';this.parentNode.textContent='${name.slice(0,1)}'"></div>
+          <div class="c-meta"><div class="c-name">${esc(name)}</div><div class="c-id">${esc(c.wxid)}</div></div>`;
+        box.appendChild(div);
+      });
+    }
+
+    async function selectContact(wxid, name) {
+      currentWxid = wxid;
+      document.getElementById('chat-title').textContent = name;
+      document.getElementById('stats-wxid').value = wxid;
+      document.getElementById('exp-wxid').value = wxid;
+      document.getElementById('ai-wxid').value = wxid;
+      renderContacts();
+      const data = await (await fetch(`/api/messages/${encodeURIComponent(wxid)}?limit=300`)).json();
+      document.getElementById('chat-count').textContent = `共 ${data.total} 条（显示前 ${data.items.length} 条）`;
+      renderMessages(data.items);
+    }
+
+    function renderMessages(items) {
+      const body = document.getElementById('chat-body');
+      body.innerHTML = '';
+      items.forEach(m => {
+        const row = document.createElement('div');
+        row.className = 'msg-row' + (m.is_sender ? ' me' : '');
+        const text = formatPayload(m.payload);
+        row.innerHTML = `<div class="msg-meta">${esc(m.display_name)} · ${esc(m.str_time)}</div><div class="bubble">${esc(text)}</div>`;
+        body.appendChild(row);
+      });
+      body.scrollTop = body.scrollHeight;
+    }
+
+    function formatPayload(p) {
+      if (!p) return '';
+      if (p.kind === 'text' || p.kind === 'system') return p.content || '';
+      if (p.kind === 'quote') return `${p.content}\n[引用 ${p.quoted_sender}: ${p.quoted_text}]`;
+      if (p.kind === 'image') return `【图片】 ${p.path || p.md5 || ''}`;
+      if (p.kind === 'audio') return `【语音 ${p.duration || 0}s】 ${p.audio_text || ''}`;
+      if (p.kind === 'video') return `【视频 ${p.duration || 0}s】`;
+      if (p.kind === 'file') return `【文件】 ${p.file_name}`;
+      if (p.kind === 'link') return `【链接】 ${p.title}\n${p.href}`;
+      if (p.kind === 'transfer') return `【转账】 ${p.fee_desc} ${p.pay_memo || ''}`;
+      if (p.kind === 'red_envelope') return `【红包】 ${p.title}`;
+      return JSON.stringify(p);
+    }
+
+    async function runSearch() {
+      const q = document.getElementById('kw-input').value.trim();
+      if (!q) return;
+      const url = `/api/search?q=${encodeURIComponent(q)}` + (currentWxid ? `&wxid=${encodeURIComponent(currentWxid)}` : '');
+      const items = await (await fetch(url)).json();
+      document.getElementById('chat-count').textContent = `搜索 "${q}" 命中 ${items.length} 条`;
+      renderMessages(items);
+    }
+
+    async function quickExportHtml() {
+      if (!currentWxid) return alert('请先选择联系人');
+      document.getElementById('exp-wxid').value = currentWxid;
+      document.getElementById('exp-format').value = 'html';
+      await doExport();
+      alert('导出完成，详见「导出」页日志');
+    }
+
+    async function loadStats() {
+      const wxid = document.getElementById('stats-wxid').value.trim();
+      if (!wxid) return;
+      const r = await (await fetch(`/api/analytics/${encodeURIComponent(wxid)}`)).json();
+      const maxH = Math.max(1, ...r.by_hour);
+      const hoursHtml = r.by_hour.map((v, h) => `<div class="bar-row"><span style="width:36px">${String(h).padStart(2,'0')}:00</span><div class="bar-track"><div class="bar-fill" style="width:${(v/maxH*100).toFixed(1)}%"></div></div><span style="width:42px;text-align:right">${v}</span></div>`).join('');
+      const wordsHtml = (r.top_words || []).map(w => `<span class="tag">${esc(w.word)} (${w.count})</span>`).join('');
+      document.getElementById('stats-output').innerHTML = `
+        <div class="card"><h2>总览</h2><div class="stat-grid">
+          <div class="stat"><div class="val">${r.total_messages}</div><div class="lbl">总消息数</div></div>
+          <div class="stat"><div class="val">${r.active_days}</div><div class="lbl">活跃天数</div></div>
+          <div class="stat"><div class="val">${r.sent_messages}</div><div class="lbl">我发送</div></div>
+          <div class="stat"><div class="val">${r.total_chars}</div><div class="lbl">文本总字数</div></div>
+        </div><p style="margin-top:12px;font-size:12px;color:#6b7280;">时间跨度：${r.first_message_time || '-'} ~ ${r.latest_message_time || '-'}</p></div>
+        <div class="card"><h2>高频词 (Top 50)</h2><div>${wordsHtml || '暂无文本词频'}</div></div>
+        <div class="card"><h2>24 小时活跃分布</h2>${hoursHtml}</div>`;
+    }
+
+    async function doExport() {
+      const res = await fetch('/api/export', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          wxid: document.getElementById('exp-wxid').value.trim(),
+          format: document.getElementById('exp-format').value,
+          out_dir: document.getElementById('exp-out').value.trim() || null
+        })
+      });
+      showLog('exp-log', await res.text());
+    }
+
+    async function detectWeChat() {
+      showLog('detect-log', await (await fetch('/api/tools/detect-wechat')).text());
+    }
+
+    async function doDecryptDb() {
+      const res = await fetch('/api/tools/decrypt-db', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          version: document.getElementById('dec-ver').value,
+          key: document.getElementById('dec-key').value.trim(),
+          src_dir: document.getElementById('dec-src').value.trim(),
+          dest_dir: document.getElementById('dec-dst').value.trim()
+        })
+      });
+      showLog('dec-log', await res.text());
+    }
+
+    async function doDecryptDat() {
+      const res = await fetch('/api/tools/decrypt-dat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          src_dir: document.getElementById('dat-src').value.trim(),
+          dest_dir: document.getElementById('dat-dst').value.trim()
+        })
+      });
+      showLog('dat-log', await res.text());
+    }
+
+    async function doMerge() {
+      const res = await fetch('/api/tools/merge-db', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ src_dir: document.getElementById('merge-src').value.trim() })
+      });
+      showLog('merge-log', await res.text());
+    }
+
+    async function askAi() {
+      showLog('ai-reply', '思考中...');
+      const res = await fetch('/api/ai/chat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          wxid: document.getElementById('ai-wxid').value.trim() || null,
+          prompt: document.getElementById('ai-prompt').value.trim()
+        })
+      });
+      showLog('ai-reply', await res.text());
+    }
+
+    async function saveSettings() {
+      const res = await fetch('/api/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          db_dir: document.getElementById('cfg-db').value.trim(),
+          wx_dir: document.getElementById('cfg-wx').value.trim(),
+          output_dir: document.getElementById('cfg-out').value.trim(),
+          resources_dir: document.getElementById('cfg-res').value.trim(),
+          my_wxid: '', my_nickname: '我', xor_key: 0,
+          openai_base_url: document.getElementById('cfg-oai-url').value.trim(),
+          openai_api_key: document.getElementById('cfg-oai-key').value.trim(),
+          openai_model: document.getElementById('cfg-oai-model').value.trim()
+        })
+      });
+      showLog('cfg-log', await res.text());
+      await loadContacts();
+    }
+
+    function showLog(id, text) {
+      const el = document.getElementById(id);
+      el.style.display = 'block';
+      el.textContent = text;
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    async function shutdownApp() {
+      if (!confirm('确认退出 MemoTrace-RS？')) return;
+      try { await fetch('/api/shutdown', { method: 'POST' }); } catch (_) {}
+      window.close();
+      document.body.innerHTML = '<div style="margin:auto;font-size:16px;color:#6b7280;">MemoTrace-RS 已安全退出，可关闭此窗口。</div>';
+    }
+
+    init();
+  </script>
+</body>
+</html>

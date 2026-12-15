@@ -1,0 +1,6 @@
+syntax = "proto3";
+
+message FileInfoData {
+  string dir3 = 1;
+  uint32 file_size = 2;
+}

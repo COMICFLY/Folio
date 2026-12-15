@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+package example;
+
+message ContactInfo {
+  uint32 gender = 2;
+  uint32 field3 = 3;
+  string signature = 4;
+  string country = 5;
+  string province = 6;
+  string city = 7;
+  uint32 field8 = 8;
+  string field9 = 9;
+  uint32 field10 = 10;
+  uint32 field11 = 11;
+  uint32 field12 = 12;
+  MessageField14 phone_info = 14;
+  string field15 = 15;
+  uint32 field16 = 16;
+  uint32 field17 = 17;
+  uint32 field18 = 18;
+  uint32 field19 = 19;
+  string field20 = 20;
+  string field21 = 21;
+  uint32 field22 = 22;
+  uint32 field23 = 23;
+  uint32 field24 = 24;
+  string field25 = 25;
+  string field26 = 26;
+  MessageField27 field27 = 27;
+  string field28 = 28;
+  string field29 = 29;
+  string label_list = 30;
+  string field31 = 31;
+  string field32 = 32;
+  MessageField33 field33 = 33;
+  string field34 = 34;
+  string field35 = 35;
+  MessageField36 field36 = 36;
+  uint32 field37 = 37;
+  uint32 field38 = 38;
+}
+
+message MessageField14 {
+  uint32 field1 = 1;
+  repeated MessageField14_Result2 field2 = 2;
+}
+
+message MessageField14_Result2 {
+  string phone_numer = 1;
+}
+
+message MessageField27 {
+  uint32 field1 = 1;
+  string background_url = 2;
+  uint64 field3 = 3;
+  uint32 field4 = 4;
+  uint32 field5 = 5;
+}
+
+message MessageField33 {
+  string field1 = 1;
+}
+
+message MessageField36 {
+  MessageField36_Result results = 1;
+}
+
+message MessageField36_Result {
+  string field1 = 1;
+}

@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package example;
+
+message PackedInfoData {
+  uint32 field1 = 1;
+  uint32 field2 = 2;
+  MessageField5 info = 5;
+}
+
+message MessageField5 {
+  uint32 field1 = 1;
+  string audioTxt = 2;
+}
