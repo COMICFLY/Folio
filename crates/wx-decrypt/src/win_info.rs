@@ -22,6 +22,9 @@ pub struct WeChatProcessInfo {
     pub account: Option<String>,
     pub key_hex: Option<String>,
     pub key_verified: bool,
+    /// Per-DB derived 32-byte `enc_key` hex keyed by 16-byte page-1 salt hex (Weixin 4.1 / 4.2.x).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub per_db_keys: HashMap<String, String>,
 }
 
 /// Version offset entry matching `_internal/exporter/resources/version_list.json`:
@@ -99,20 +102,24 @@ pub fn one_click_extract_and_decrypt(
         ));
     }
 
-    // Prefer an account that already has a verified key + db_src_dir
+    // Prefer an account that already has a verified key (or per-DB keys) + db_src_dir
     let info = procs
         .iter()
         .find(|p| p.key_verified && p.db_src_dir.is_some())
-        .or_else(|| procs.iter().find(|p| p.key_hex.is_some() && p.db_src_dir.is_some()))
+        .or_else(|| {
+            procs
+                .iter()
+                .find(|p| (p.key_hex.is_some() || !p.per_db_keys.is_empty()) && p.db_src_dir.is_some())
+        })
         .cloned()
         .unwrap_or_else(|| procs[0].clone());
 
-    let Some(key_hex) = info.key_hex.clone() else {
+    if info.key_hex.is_none() && info.per_db_keys.is_empty() {
         return Err(WxError::InvalidKey(format!(
             "已检测到 {} (PID {})，但未能自动提取数据库密钥；请确认微信已完全登录后重试（或尝试以管理员身份运行）",
             info.process_name, info.pid
         )));
-    };
+    }
     let Some(db_src) = info.db_src_dir.clone() else {
         return Err(WxError::Database(format!(
             "已提取密钥，但未能定位 {} 的数据库目录；请确认微信已登录并完成消息同步",
@@ -135,23 +142,49 @@ pub fn one_click_extract_and_decrypt(
             }
         })
         .collect();
-    let dest_dir = out_root.as_ref().join(&safe_wxid).join("Msg");
+    let dest_dir = if info.version_family == WeChatVersion::V4 {
+        out_root.as_ref().join(&safe_wxid).join("db_storage")
+    } else {
+        out_root.as_ref().join(&safe_wxid).join("Msg")
+    };
 
     on_progress(&format!(
         "2/4 已获取 {:?} 密钥，正在多核流式解密数据库...",
         info.version_family
     ));
 
-    let report = crate::batch::decrypt_db_dir_with_progress(
-        &key_hex,
-        Path::new(&db_src),
-        &dest_dir,
-        info.version_family == WeChatVersion::V4,
-        true,
-        |done, total| {
-            on_progress(&format!("2/4 正在多核解密数据库 ({done}/{total})..."));
-        },
-    )?;
+    let report = if info.version_family == WeChatVersion::V4 && !info.per_db_keys.is_empty() {
+        let mut salt_map: HashMap<[u8; 16], [u8; 32]> = HashMap::with_capacity(info.per_db_keys.len());
+        for (salt_hex, key_hex) in &info.per_db_keys {
+            if let (Ok(sb), Ok(kb)) = (hex::decode(salt_hex), hex::decode(key_hex))
+                && sb.len() == 16
+                && kb.len() == 32
+            {
+                salt_map.insert(sb.try_into().unwrap(), kb.try_into().unwrap());
+            }
+        }
+        crate::batch::decrypt_db_dir_v4_per_db(
+            &salt_map,
+            Path::new(&db_src),
+            &dest_dir,
+            true,
+            |done, total| {
+                on_progress(&format!("2/4 正在多核解密数据库 ({done}/{total})..."));
+            },
+        )?
+    } else {
+        let key_hex = info.key_hex.as_deref().unwrap_or_default();
+        crate::batch::decrypt_db_dir_with_progress(
+            key_hex,
+            Path::new(&db_src),
+            &dest_dir,
+            info.version_family == WeChatVersion::V4,
+            true,
+            |done, total| {
+                on_progress(&format!("2/4 正在多核解密数据库 ({done}/{total})..."));
+            },
+        )?
+    };
 
     if report.succeeded == 0 {
         let first_err = report
@@ -193,8 +226,8 @@ pub fn one_click_extract_and_decrypt(
 #[cfg(windows)]
 mod windows_impl {
     use super::*;
-    use crate::db_v3::verify_db_key_v3;
-    use crate::db_v4::verify_db_key_v4;
+    use crate::db_v3::{SQLITE_HEADER, verify_db_key_v3};
+    use crate::db_v4::{verify_db_key_v4, verify_raw_enc_key_v4};
     use rayon::prelude::*;
     use std::collections::{HashMap, HashSet};
     use std::ffi::OsString;
@@ -209,8 +242,9 @@ mod windows_impl {
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS,
-        PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY, VirtualQueryEx,
+        MEM_COMMIT, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ,
+        PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY,
+        PAGE_READWRITE, PAGE_WRITECOPY, VirtualQueryEx,
     };
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
@@ -392,7 +426,14 @@ mod windows_impl {
                 && if private_rw_only {
                     mbi.Type == MEM_PRIVATE && (mbi.Protect & PAGE_READWRITE) != 0
                 } else {
-                    (mbi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_WRITECOPY)) != 0
+                    (mbi.Protect
+                        & (PAGE_READWRITE
+                            | PAGE_READONLY
+                            | PAGE_WRITECOPY
+                            | PAGE_EXECUTE_READ
+                            | PAGE_EXECUTE_READWRITE
+                            | PAGE_EXECUTE_WRITECOPY))
+                        != 0
                 };
             if readable && mbi.RegionSize <= MAX_REGION_READ {
                 regions.push((mbi.BaseAddress as usize, mbi.RegionSize));
@@ -621,9 +662,19 @@ mod windows_impl {
         let wx_dir = db_storage
             .as_ref()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-        let wxid = wx_dir
-            .as_ref()
-            .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()));
+        let wxid = wx_dir.as_ref().and_then(|p| {
+            p.file_name().and_then(|s| s.to_str()).map(|s| {
+                if let Some((prefix, suffix)) = s.rsplit_once('_')
+                    && suffix.len() == 4
+                    && suffix.chars().all(|c| c.is_ascii_hexdigit())
+                    && !prefix.is_empty()
+                {
+                    prefix.to_string()
+                } else {
+                    s.to_string()
+                }
+            })
+        });
         (wxid, wx_dir, db_storage)
     }
 
@@ -680,6 +731,253 @@ mod windows_impl {
                 None
             }
         })
+    }
+
+    /// Collect first 4096 bytes of every encrypted `.db` file under `db_storage`,
+    /// deduplicated by 16-byte page-1 salt.
+    fn collect_v4_encrypted_db_pages(db_storage: &Path) -> Vec<([u8; 16], Vec<u8>)> {
+        let mut by_salt: HashMap<[u8; 16], Vec<u8>> = HashMap::new();
+        for entry in walkdir::WalkDir::new(db_storage).into_iter().flatten() {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let p = entry.path();
+            let is_db = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("db"));
+            if !is_db {
+                continue;
+            }
+            if let Some(p1) = read_first_page(p)
+                && &p1[..16] != SQLITE_HEADER
+            {
+                let salt: [u8; 16] = p1[..16].try_into().unwrap();
+                by_salt.entry(salt).or_insert(p1);
+            }
+        }
+        by_salt.into_iter().collect()
+    }
+
+    #[inline]
+    fn u64_le(data: &[u8], off: usize) -> u64 {
+        if off + 8 <= data.len() {
+            u64::from_le_bytes(data[off..off + 8].try_into().unwrap())
+        } else {
+            0
+        }
+    }
+
+    /// Extract `(enc_key_32B, optional_embedded_salt_16B)` candidates from decoded ASCII
+    /// matching `[xX]'([0-9a-fA-F]{64,192})'`.
+    fn extract_x_hex_candidates(buf: &[u8], out: &mut HashSet<([u8; 32], Option<[u8; 16]>)>) {
+        let n = buf.len();
+        let mut i = 0usize;
+        while i + 67 <= n {
+            if (buf[i] == b'x' || buf[i] == b'X') && buf[i + 1] == b'\'' {
+                let start = i + 2;
+                let mut end = start;
+                let limit = (start + 192).min(n);
+                while end < limit && buf[end].is_ascii_hexdigit() {
+                    end += 1;
+                }
+                let run_len = end - start;
+                if run_len >= 64 && end < n && buf[end] == b'\'' {
+                    let run = &buf[start..end];
+                    let mut offsets = vec![0usize];
+                    if run_len > 96 {
+                        let mut o = 0usize;
+                        while o + 64 <= run_len {
+                            offsets.push(o);
+                            o += 32;
+                        }
+                        offsets.push(run_len - 64);
+                    }
+                    for o in offsets {
+                        if o + 64 <= run_len
+                            && let Ok(kb) = hex::decode(&run[o..o + 64])
+                            && kb.len() == 32
+                        {
+                            let ek: [u8; 32] = kb.try_into().unwrap();
+                            let es = if o + 96 <= run_len {
+                                hex::decode(&run[o + 64..o + 96])
+                                    .ok()
+                                    .and_then(|sb| sb.try_into().ok())
+                            } else {
+                                None
+                            };
+                            out.insert((ek, es));
+                        }
+                    }
+                    i = end + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+
+    /// Read-only Weixin 4.1 / 4.2.x per-DB key scanner:
+    /// locates `com.Tencent.WCDB.Config.Cipher` objects in `Weixin.exe` memory,
+    /// XOR-decodes each cipher blob, extracts `x'<64hex_enc_key><32hex_salt>'`,
+    /// and verifies every candidate against each `.db` file's page 1 via HMAC-SHA512.
+    fn scan_v4_config_cipher_keys(
+        handle: HANDLE,
+        db_pages: &[([u8; 16], Vec<u8>)],
+    ) -> HashMap<String, String> {
+        const CIPHER_NAME: &[u8] = b"com.Tencent.WCDB.Config.Cipher";
+        const XOR_MASK: [u8; 32] = [
+            0xd2, 0xc7, 0x44, 0x24, 0x58, 0x02, 0x00, 0x00,
+            0x00, 0x48, 0x89, 0x44, 0x24, 0x50, 0x48, 0x8b,
+            0x45, 0x00, 0x48, 0x84, 0x4c, 0x24, 0x48, 0x48,
+            0x89, 0x44, 0x25, 0x40, 0x48, 0x58, 0x4c, 0x24,
+        ];
+        const MAX_BLOB_LEN: usize = 1024;
+
+        let mut verified: HashMap<String, String> = HashMap::new();
+        if db_pages.is_empty() {
+            return verified;
+        }
+
+        let regions = enumerate_memory_regions(handle, false);
+
+        // Pass 1: locate all occurrences of `com.Tencent.WCDB.Config.Cipher`
+        let mut name_addrs: HashSet<usize> = HashSet::new();
+        for &(base, size) in &regions {
+            let Some(buf) = read_mem(handle, base, size) else {
+                continue;
+            };
+            for pos in find_all_subslice(&buf, CIPHER_NAME) {
+                name_addrs.insert(base + pos);
+            }
+        }
+        if name_addrs.is_empty() {
+            return verified;
+        }
+
+        let mut pair_patterns: Vec<[u8; 16]> = Vec::with_capacity(name_addrs.len());
+        for &addr in &name_addrs {
+            let mut pat = [0u8; 16];
+            pat[..8].copy_from_slice(&(addr as u64).to_le_bytes());
+            pat[8..16].copy_from_slice(&(CIPHER_NAME.len() as u64).to_le_bytes());
+            pair_patterns.push(pat);
+        }
+
+        // Pass 2: locate `[name_ptr, name_len]` node references -> `config_ptr` -> XOR-decoded blobs
+        let mut seen_cfg_ptrs: HashSet<usize> = HashSet::new();
+        let mut candidates: HashSet<([u8; 32], Option<[u8; 16]>)> = HashSet::new();
+
+        for &(base, size) in &regions {
+            let Some(buf) = read_mem(handle, base, size) else {
+                continue;
+            };
+            for pat in &pair_patterns {
+                for pos in find_all_subslice(&buf, pat) {
+                    let qaddr = base + pos;
+                    if qaddr < 0x10 {
+                        continue;
+                    }
+                    let Some(node) = read_mem(handle, qaddr - 0x10, 0x50) else {
+                        continue;
+                    };
+                    if node.len() < 0x40 {
+                        continue;
+                    }
+                    let n_ptr = u64_le(&node, 0x10) as usize;
+                    let n_len = u64_le(&node, 0x18) as usize;
+                    if !name_addrs.contains(&n_ptr) || n_len != CIPHER_NAME.len() {
+                        continue;
+                    }
+                    let cfg_ptr = u64_le(&node, 0x28) as usize;
+                    if !(MIN_USER_PTR..=MAX_USER_PTR).contains(&cfg_ptr)
+                        || !seen_cfg_ptrs.insert(cfg_ptr)
+                    {
+                        continue;
+                    }
+                    let Some(obj) = read_mem(handle, cfg_ptr + 0x88, 0x28) else {
+                        continue;
+                    };
+                    if obj.len() < 0x18 {
+                        continue;
+                    }
+                    let data_ptr = u64_le(&obj, 0x8) as usize;
+                    let data_len = u64_le(&obj, 0x10) as usize;
+                    if data_len == 0
+                        || data_len > MAX_BLOB_LEN
+                        || !(MIN_USER_PTR..=MAX_USER_PTR).contains(&data_ptr)
+                    {
+                        continue;
+                    }
+                    let Some(blob) = read_mem(handle, data_ptr, data_len) else {
+                        continue;
+                    };
+                    if blob.len() != data_len {
+                        continue;
+                    }
+                    let decoded: Vec<u8> = blob
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, &b)| b ^ XOR_MASK[idx % XOR_MASK.len()])
+                        .collect();
+                    extract_x_hex_candidates(&decoded, &mut candidates);
+                }
+            }
+        }
+
+        // Verify candidates against every encrypted DB page 1 (HMAC-SHA512)
+        for (salt, p1) in db_pages {
+            let salt_hex = hex::encode(salt);
+            if verified.contains_key(&salt_hex) {
+                continue;
+            }
+            // Fast path: match embedded salt first
+            let mut matched = None;
+            for (ek, es) in &candidates {
+                if es.as_ref() == Some(salt) && verify_raw_enc_key_v4(ek, p1) {
+                    matched = Some(*ek);
+                    break;
+                }
+            }
+            // Fallback: try any candidate regardless of embedded salt
+            if matched.is_none() {
+                for (ek, _) in &candidates {
+                    if verify_raw_enc_key_v4(ek, p1) {
+                        matched = Some(*ek);
+                        break;
+                    }
+                }
+            }
+            if let Some(ek) = matched {
+                verified.insert(salt_hex, hex::encode(ek));
+            }
+        }
+
+        // Fallback for Weixin 4.0.x: scan raw ASCII `x'<64hex><32hex>'` directly in memory
+        if verified.len() < db_pages.len() {
+            let mut raw_cands: HashSet<([u8; 32], Option<[u8; 16]>)> = HashSet::new();
+            for &(base, size) in &regions {
+                let Some(buf) = read_mem(handle, base, size) else {
+                    continue;
+                };
+                extract_x_hex_candidates(&buf, &mut raw_cands);
+            }
+            for (salt, p1) in db_pages {
+                let salt_hex = hex::encode(salt);
+                if verified.contains_key(&salt_hex) {
+                    continue;
+                }
+                for (ek, es) in &raw_cands {
+                    if (es.is_none() || es.as_ref() == Some(salt))
+                        && verify_raw_enc_key_v4(ek, p1)
+                    {
+                        verified.insert(salt_hex, hex::encode(ek));
+                        break;
+                    }
+                }
+            }
+        }
+
+        verified
     }
 
     fn extract_version_from_path(path: &str) -> String {
@@ -750,6 +1048,12 @@ mod windows_impl {
                             };
                             let exe_mod = find_module(pid, &pname);
                             let dll_mod = find_module(pid, dll_name);
+                            if vf == WeChatVersion::V4 && dll_mod.is_none() && env.running {
+                                if Process32NextW(snap, &mut pe) == 0 {
+                                    break;
+                                }
+                                continue;
+                            }
                             let dll_path = dll_mod
                                 .as_ref()
                                 .map(|m| m.exe_path.clone())
@@ -778,7 +1082,9 @@ mod windows_impl {
                             {
                                 env.data_root = r4.display().to_string();
                             }
-                            break;
+                            if dll_mod.is_some() {
+                                break;
+                            }
                         }
                         if Process32NextW(snap, &mut pe) == 0 {
                             break;
@@ -851,6 +1157,7 @@ mod windows_impl {
                             account: None,
                             key_hex: None,
                             key_verified: false,
+                            per_db_keys: HashMap::new(),
                         };
 
                         let hproc = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, 0, pid);
@@ -933,28 +1240,37 @@ mod windows_impl {
                                     }
                                 }
                                 WeChatVersion::V4 => {
-                                    // 1. Auto-discover `db_storage` & `wxid`
+                                    // 1. Auto-discover `db_storage` & `wxid` (also filters out helper/renderer processes)
                                     let (wxid, wx_dir, db_storage) = scan_v4_db_storage_dir(hproc);
                                     info.wxid = wxid;
                                     info.wx_dir = wx_dir.map(|p| p.display().to_string());
                                     if let Some(ref dbs) = db_storage {
                                         info.db_src_dir = Some(dbs.display().to_string());
 
-                                        // Pick a small encrypted v4 DB as HMAC-SHA512 oracle
-                                        let oracle = [
-                                            dbs.join("head_image").join("head_image.db"),
-                                            dbs.join("contact").join("contact.db"),
-                                            dbs.join("favorite").join("favorite_fts.db"),
-                                            dbs.join("session").join("session.db"),
-                                        ]
-                                        .into_iter()
-                                        .find_map(|p| read_first_page(&p));
-
-                                        if let Some(p1) = oracle
-                                            && let Some(k) = scan_v4_key_universal(hproc, &p1)
-                                        {
-                                            info.key_hex = Some(hex::encode(k));
+                                        // 2A. Weixin 4.1 / 4.2.x (Config.Cipher XOR scan) + 4.0.x (`x'<96hex>'` fallback)
+                                        let db_pages = collect_v4_encrypted_db_pages(dbs);
+                                        let per_db = scan_v4_config_cipher_keys(hproc, &db_pages);
+                                        if !per_db.is_empty() {
+                                            info.key_hex = Some(format!("per-db:{}", per_db.len()));
                                             info.key_verified = true;
+                                            info.per_db_keys = per_db;
+                                        } else {
+                                            // 2B. Legacy Weixin 4.0.0 single-key pointer stub fallback
+                                            let oracle = [
+                                                dbs.join("head_image").join("head_image.db"),
+                                                dbs.join("contact").join("contact.db"),
+                                                dbs.join("favorite").join("favorite_fts.db"),
+                                                dbs.join("session").join("session.db"),
+                                            ]
+                                            .into_iter()
+                                            .find_map(|p| read_first_page(&p));
+
+                                            if let Some(p1) = oracle
+                                                && let Some(k) = scan_v4_key_universal(hproc, &p1)
+                                            {
+                                                info.key_hex = Some(hex::encode(k));
+                                                info.key_verified = true;
+                                            }
                                         }
                                     }
                                 }

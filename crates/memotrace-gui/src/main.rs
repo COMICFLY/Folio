@@ -16,7 +16,7 @@ use eframe::egui::{
 use icons::{Icon, paint_icon};
 use state::{
     BgResult, ChatDatePreset, ChatTypeFilter, ContactFilter, ContactSort, ExportFormatChoice,
-    FolioApp, GlobalSearchScope, JumpTarget, NavTab, ScrollGoal, StatsRankTab,
+    FolioApp, GlobalSearchScope, JumpTarget, MonthlyChartRange, NavTab, ScrollGoal, StatsRankTab,
     is_service_or_system,
 };
 use stats::{
@@ -1092,8 +1092,8 @@ impl FolioApp {
                                                         .strong()
                                                         .color(p.accent),
                                                 )
-                                                .sense(Sense::click()),
-                                            )
+                                                .selectable(false).sense(Sense::click()),
+                                            ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .clicked()
                                         {
                                             want_back_to_latest = true;
@@ -1111,8 +1111,8 @@ impl FolioApp {
                                                             .size(12.0)
                                                             .color(p.accent),
                                                     )
-                                                    .sense(Sense::click()),
-                                                )
+                                                    .selectable(false).sense(Sense::click()),
+                                                ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                                 .clicked()
                                             {
                                                 want_recenter_jump = true;
@@ -1539,8 +1539,8 @@ impl FolioApp {
                                                     .size(11.5)
                                                     .color(p.text_muted),
                                             )
-                                            .sense(Sense::click()),
-                                        )
+                                            .selectable(false).sense(Sense::click()),
+                                        ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .clicked()
                                     {
                                         close_now = true;
@@ -1912,8 +1912,8 @@ impl FolioApp {
                                                     .size(11.0)
                                                     .color(p.text_muted),
                                             )
-                                            .sense(Sense::click()),
-                                        )
+                                            .selectable(false).sense(Sense::click()),
+                                        ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .clicked()
                                     {
                                         close_now = true;
@@ -1926,8 +1926,8 @@ impl FolioApp {
                                                         .size(11.0)
                                                         .color(p.accent),
                                                 )
-                                                .sense(Sense::click()),
-                                            )
+                                                .selectable(false).sense(Sense::click()),
+                                            ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .clicked()
                                     {
                                         reset_filters = true;
@@ -2085,8 +2085,8 @@ impl FolioApp {
                                     egui::Label::new(
                                         RichText::new("更改目录").size(11.5).color(p.accent),
                                     )
-                                    .sense(Sense::click()),
-                                )
+                                    .selectable(false).sense(Sense::click()),
+                                ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                                 && let Some(dir) = rfd::FileDialog::new().pick_folder()
                             {
@@ -2101,8 +2101,8 @@ impl FolioApp {
                                             .size(11.5)
                                             .color(p.text_secondary),
                                     )
-                                    .sense(Sense::click()),
-                                )
+                                    .selectable(false).sense(Sense::click()),
+                                ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
                                 let _ = std::fs::create_dir_all(&self.config.output_dir);
@@ -2121,8 +2121,8 @@ impl FolioApp {
                                                     .size(11.5)
                                                     .color(p.text_secondary),
                                             )
-                                            .sense(Sense::click()),
-                                        )
+                                            .selectable(false).sense(Sense::click()),
+                                        ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .clicked()
                                     {
                                         go_batch_tab = true;
@@ -2254,8 +2254,8 @@ impl FolioApp {
                                                     .size(11.5)
                                                     .color(p.text_muted),
                                             )
-                                            .sense(Sense::click()),
-                                        )
+                                            .selectable(false).sense(Sense::click()),
+                                        ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .clicked()
                                     {
                                         close_now = true;
@@ -2268,8 +2268,8 @@ impl FolioApp {
                                                         .size(11.5)
                                                         .color(p.text_muted),
                                                 )
-                                                .sense(Sense::click()),
-                                            )
+                                                .selectable(false).sense(Sense::click()),
+                                            ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .clicked()
                                         {
                                             clear_now = true;
@@ -2281,8 +2281,8 @@ impl FolioApp {
                                                         .size(11.5)
                                                         .color(p.accent),
                                                 )
-                                                .sense(Sense::click()),
-                                            )
+                                                .selectable(false).sense(Sense::click()),
+                                            ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .clicked()
                                         {
                                             trigger_now = true;
@@ -2684,8 +2684,8 @@ impl FolioApp {
                                                     .size(11.5)
                                                     .color(p.text_muted),
                                             )
-                                            .sense(Sense::click()),
-                                        )
+                                            .selectable(false).sense(Sense::click()),
+                                        ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .clicked()
                                     {
                                         close_now = true;
@@ -2699,8 +2699,8 @@ impl FolioApp {
                                                         .size(11.5)
                                                         .color(p.text_muted),
                                                 )
-                                                .sense(Sense::click()),
-                                            )
+                                                .selectable(false).sense(Sense::click()),
+                                            ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .clicked()
                                     {
                                         clear_now = true;
@@ -3208,8 +3208,8 @@ impl FolioApp {
                                                         .size(11.5)
                                                         .color(p.text_secondary),
                                                 )
-                                                .sense(Sense::click()),
-                                            )
+                                                .selectable(false).sense(Sense::click()),
+                                            ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .on_hover_text("点击直接回到此层级");
                                         if crumb.hovered() {
                                             ui.ctx()
@@ -3276,8 +3276,8 @@ impl FolioApp {
                                                             .size(11.5)
                                                             .color(p.text_muted),
                                                     )
-                                                    .sense(Sense::click()),
-                                                )
+                                                    .selectable(false).sense(Sense::click()),
+                                                ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                                 .clicked()
                                             {
                                                 reset_filters = true;
@@ -3523,8 +3523,8 @@ impl FolioApp {
                                                                     .strong()
                                                                     .color(p.accent),
                                                             )
-                                                            .sense(Sense::click()),
-                                                        )
+                                                            .selectable(false).sense(Sense::click()),
+                                                        ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                                         .clicked()
                                                     {
                                                         self.push_stats_history();
@@ -4332,19 +4332,44 @@ impl FolioApp {
                                 });
                             };
 
-                            let render_monthly = |ui: &mut egui::Ui, w: f32| {
-                                fixed_card(ui, w, |ui| {
-                                    let inner_w = (w - 40.0).max(120.0);
-                                    ui.label(
-                                        RichText::new("月度消息趋势")
-                                            .size(14.5)
-                                            .strong()
-                                            .color(p.text_primary),
-                                    );
-                                    ui.add_space(10.0);
-                                    paint_monthly_chart(ui, &report.monthly_counts, inner_w);
-                                });
-                            };
+                            let mut clicked_month: Option<String> = None;
+                            let render_monthly =
+                                |app: &mut FolioApp, ui: &mut egui::Ui, w: f32, out_month: &mut Option<String>| {
+                                    fixed_card(ui, w, |ui| {
+                                        let inner_w = (w - 40.0).max(160.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("月度消息趋势")
+                                                    .size(14.5)
+                                                    .strong()
+                                                    .color(p.text_primary),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new("点击柱条查看当月排行")
+                                                            .size(11.0)
+                                                            .color(p.text_muted),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(8.0);
+                                        if let Some(ym) = paint_monthly_chart(
+                                            ui,
+                                            "stats_global_monthly",
+                                            &report.monthly_counts,
+                                            inner_w,
+                                            188.0,
+                                            &mut app.stats_monthly_range,
+                                            &mut app.stats_monthly_start,
+                                            &mut app.stats_monthly_end,
+                                        ) {
+                                            *out_month = Some(ym);
+                                        }
+                                    });
+                                };
 
                             if page_w >= 820.0 {
                                 let gap = 14.0_f32;
@@ -4364,7 +4389,7 @@ impl FolioApp {
                                         ui.set_max_width(right_w);
                                         render_types(ui, right_w);
                                         ui.add_space(12.0);
-                                        render_monthly(ui, right_w);
+                                        render_monthly(self, ui, right_w, &mut clicked_month);
                                     });
                                 });
                             } else {
@@ -4378,7 +4403,18 @@ impl FolioApp {
                                 ui.add_space(12.0);
                                 render_types(ui, page_w);
                                 ui.add_space(12.0);
-                                render_monthly(ui, page_w);
+                                render_monthly(self, ui, page_w, &mut clicked_month);
+                            }
+                            if let Some(ym) = clicked_month
+                                && let Some((ms, me)) = month_to_date_bounds(&ym)
+                            {
+                                self.push_stats_history();
+                                self.stats_date_preset = StatsDatePreset::Custom;
+                                self.stats_start_date = ms;
+                                self.stats_end_date = me;
+                                self.stats_focus_date = None;
+                                self.stats_focus_weekday_hour = None;
+                                need_requery = true;
                             }
                             ui.add_space(16.0);
 
@@ -4985,9 +5021,10 @@ impl FolioApp {
                                         .stroke(Stroke::new(1.0_f32, p.border_hairline))
                                         .inner_margin(Margin::same(14))
                                         .show(ui, |ui| {
-                                            ui.set_min_width(left_w - 28.0);
-                                            ui.set_max_width(left_w - 28.0);
-                                            ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_min_width(left_w - 28.0);
+                                                ui.set_max_width(left_w - 28.0);
+                                                ui.horizontal(|ui| {
                                                 ui.label(
                                                     RichText::new(format!(
                                                         "发言人排行 ({})",
@@ -5194,6 +5231,7 @@ impl FolioApp {
                                                         }
                                                     });
                                             }
+                                            });
                                         });
 
                                     // Right: Type Breakdown + Monthly Trend
@@ -5291,85 +5329,46 @@ impl FolioApp {
                                             .show(ui, |ui| {
                                                 ui.set_min_width(right_w - 28.0);
                                                 ui.set_max_width(right_w - 28.0);
-                                                ui.label(
-                                                    RichText::new("月度消息趋势")
-                                                        .size(13.5)
-                                                        .strong()
-                                                        .color(p.text_primary),
-                                                );
-                                                ui.add_space(8.0);
-                                                if report.monthly_counts.is_empty() {
+                                                ui.horizontal(|ui| {
                                                     ui.label(
-                                                        RichText::new("暂无月度数据")
-                                                            .size(12.0)
-                                                            .color(p.text_muted),
+                                                        RichText::new("月度消息趋势")
+                                                            .size(13.5)
+                                                            .strong()
+                                                            .color(p.text_primary),
                                                     );
-                                                } else {
-                                                    let recent: Vec<&(String, usize)> = report
-                                                        .monthly_counts
-                                                        .iter()
-                                                        .rev()
-                                                        .take(12)
-                                                        .collect::<Vec<_>>()
-                                                        .into_iter()
-                                                        .rev()
-                                                        .collect();
-                                                    let max_m = recent
-                                                        .iter()
-                                                        .map(|(_, c)| *c)
-                                                        .max()
-                                                        .unwrap_or(1)
-                                                        .max(1);
-                                                    let chart_w = (right_w - 28.0).max(120.0);
-                                                    let chart_h = 96.0_f32;
-                                                    let (cr, _) = ui.allocate_exact_size(
-                                                        Vec2::new(chart_w, chart_h + 18.0),
-                                                        Sense::hover(),
-                                                    );
-                                                    let n = recent.len().max(1);
-                                                    let slot_w = chart_w / n as f32;
-                                                    let bar_w = (slot_w * 0.58).clamp(6.0, 22.0);
-                                                    for (i, (ym, cnt)) in recent.iter().enumerate()
-                                                    {
-                                                        let h = (*cnt as f32 / max_m as f32
-                                                            * (chart_h - 14.0))
-                                                            .max(3.0);
-                                                        let cx = cr.left()
-                                                            + i as f32 * slot_w
-                                                            + slot_w * 0.5;
-                                                        let bar_r = Rect::from_min_max(
-                                                            pos2(
-                                                                cx - bar_w * 0.5,
-                                                                cr.top() + chart_h - h,
-                                                            ),
-                                                            pos2(
-                                                                cx + bar_w * 0.5,
-                                                                cr.top() + chart_h,
-                                                            ),
-                                                        );
-                                                        ui.painter().rect_filled(
-                                                            bar_r,
-                                                            CornerRadius::same(3),
-                                                            p.accent,
-                                                        );
-                                                        if n <= 8
-                                                            || i == 0
-                                                            || i + 1 == n
-                                                            || i % 3 == 0
-                                                        {
-                                                            let short_ym = if ym.len() >= 7 {
-                                                                &ym[2..7]
-                                                            } else {
-                                                                ym.as_str()
-                                                            };
-                                                            ui.painter().text(
-                                                                pos2(cx, cr.bottom() - 6.0),
-                                                                Align2::CENTER_CENTER,
-                                                                short_ym,
-                                                                FontId::monospace(9.5),
-                                                                p.text_muted,
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            ui.label(
+                                                                RichText::new(
+                                                                    "点击柱条查看当月排行",
+                                                                )
+                                                                .size(11.0)
+                                                                .color(p.text_muted),
                                                             );
-                                                        }
+                                                        },
+                                                    );
+                                                });
+                                                ui.add_space(8.0);
+                                                if let Some(ym) = paint_monthly_chart(
+                                                    ui,
+                                                    "chat_stats_modal_monthly",
+                                                    &report.monthly_counts,
+                                                    (right_w - 28.0).max(160.0),
+                                                    156.0,
+                                                    &mut self.chat_stats_monthly_range,
+                                                    &mut self.chat_stats_monthly_start,
+                                                    &mut self.chat_stats_monthly_end,
+                                                ) {
+                                                    if let Some((s, e)) = month_to_date_bounds(&ym)
+                                                    {
+                                                        self.chat_stats_modal_date_preset =
+                                                            StatsDatePreset::Custom;
+                                                        self.chat_stats_modal_start_date = s;
+                                                        self.chat_stats_modal_end_date = e;
+                                                        requery_now = true;
                                                     }
                                                 }
                                             });
@@ -5888,8 +5887,8 @@ impl FolioApp {
                                                                 .size(11.0)
                                                                 .color(p.accent),
                                                         )
-                                                        .sense(Sense::click()),
-                                                    )
+                                                        .selectable(false).sense(Sense::click()),
+                                                    ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                                     .on_hover_text("点击仅看该会话中的发言");
                                                 if lbl_resp.hovered() {
                                                     ui.ctx().set_cursor_icon(
@@ -6081,8 +6080,8 @@ impl FolioApp {
                                                 .size(12.0)
                                                 .color(p.accent),
                                         )
-                                        .sense(Sense::click()),
-                                    )
+                                        .selectable(false).sense(Sense::click()),
+                                    ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                                 {
                                     go_chat_tab = true;
@@ -7270,7 +7269,7 @@ impl FolioApp {
                                                         .color(p.accent)
                                                         .underline(),
                                                 )
-                                                .sense(Sense::click()),
+                                                .selectable(false).sense(Sense::click()),
                                             )
                                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .clicked()
@@ -8016,8 +8015,8 @@ fn render_member_picker(
             && ui
                 .add(
                     egui::Label::new(RichText::new("×").size(13.0).color(p.text_muted))
-                        .sense(Sense::click()),
-                )
+                        .selectable(false).sense(Sense::click()),
+                ).on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("清除成员筛选")
                 .clicked()
         {
@@ -8387,8 +8386,8 @@ fn env_detail_row(ui: &mut egui::Ui, label: &str, value: &str, openable_path: bo
                 if ui
                     .add(
                         egui::Label::new(RichText::new("打开").size(11.5).color(p.accent))
-                            .sense(Sense::click()),
-                    )
+                            .selectable(false).sense(Sense::click()),
+                    ).on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     let path = std::path::Path::new(value);
@@ -8473,8 +8472,8 @@ fn chat_search_hit_card(
                             egui::Label::new(
                                 RichText::new("定位原文").size(11.0).color(p.accent),
                             )
-                            .sense(Sense::click()),
-                        )
+                            .selectable(false).sense(Sense::click()),
+                        ).on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text("在聊天记录中定位并高亮该消息")
                         .clicked()
                     {
@@ -9335,99 +9334,280 @@ fn paint_weekday_hour_heatmap(
     if clicked { hovered_slot } else { None }
 }
 
-/// Clean monthly trend vertical bar chart strictly constrained to `chart_w`.
-fn paint_monthly_chart(ui: &mut egui::Ui, monthly: &[(String, usize)], chart_w: f32) {
+/// Convert `"YYYY-MM"` into inclusive `("YYYY-MM-01", "YYYY-MM-DD")` bounds.
+fn month_to_date_bounds(ym: &str) -> Option<(String, String)> {
+    let (ys, ms) = ym.split_once('-')?;
+    let y: i32 = ys.parse().ok()?;
+    let m: u32 = ms.parse().ok()?;
+    if !(1..=12).contains(&m) {
+        return None;
+    }
+    let last_day = days_in_month(y, m);
+    Some((
+        format!("{y:04}-{m:02}-01"),
+        format!("{y:04}-{m:02}-{last_day:02}"),
+    ))
+}
+
+/// Interactive monthly trend vertical bar chart with Y-axis ticks, rich hover details,
+/// click-to-jump monthly ranking, and customizable date-range controls below the chart.
+/// Returns `Some("YYYY-MM")` when the user clicks a month bar.
+#[allow(clippy::too_many_arguments)]
+fn paint_monthly_chart(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    monthly: &[(String, usize)],
+    chart_w: f32,
+    chart_h: f32,
+    range: &mut MonthlyChartRange,
+    custom_start: &mut String,
+    custom_end: &mut String,
+) -> Option<String> {
     let p = theme::palette();
     if monthly.is_empty() {
         ui.label(RichText::new("暂无月度数据").size(12.5).color(p.text_muted));
-        return;
+        return None;
     }
-    let slice = if monthly.len() > 18 {
-        &monthly[monthly.len() - 18..]
-    } else {
-        monthly
+
+    // Initialize custom bounds to the full available span if empty
+    if custom_start.is_empty()
+        && let Some((first, _)) = monthly.first()
+    {
+        *custom_start = first.clone();
+    }
+    if custom_end.is_empty()
+        && let Some((last, _)) = monthly.last()
+    {
+        *custom_end = last.clone();
+    }
+
+    let slice: Vec<&(String, usize)> = match *range {
+        MonthlyChartRange::Last6 => monthly
+            .iter()
+            .skip(monthly.len().saturating_sub(6))
+            .collect(),
+        MonthlyChartRange::Last12 => monthly
+            .iter()
+            .skip(monthly.len().saturating_sub(12))
+            .collect(),
+        MonthlyChartRange::Last24 => monthly
+            .iter()
+            .skip(monthly.len().saturating_sub(24))
+            .collect(),
+        MonthlyChartRange::All => monthly.iter().collect(),
+        MonthlyChartRange::Custom => {
+            let s = custom_start.as_str();
+            let e = custom_end.as_str();
+            let (lo, hi) = if !s.is_empty() && !e.is_empty() && s > e {
+                (e, s)
+            } else {
+                (s, e)
+            };
+            monthly
+                .iter()
+                .filter(|(ym, _)| {
+                    (lo.is_empty() || ym.as_str() >= lo) && (hi.is_empty() || ym.as_str() <= hi)
+                })
+                .collect()
+        }
     };
 
-    let chart_w = chart_w.max(140.0);
-    let chart_h = 188.0_f32;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(chart_w, chart_h), Sense::hover());
+    let mut clicked_month: Option<String> = None;
 
-    let plot = Rect::from_min_max(
-        pos2(rect.left() + 42.0, rect.top() + 8.0),
-        pos2(rect.right() - 8.0, rect.bottom() - 24.0),
-    );
-    let max_val = slice.iter().map(|(_, c)| *c).max().unwrap_or(1).max(1);
-    let peak_idx = slice
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, (_, c))| *c)
-        .map(|(i, _)| i)
-        .unwrap_or(0);
+    if slice.is_empty() {
+        ui.label(
+            RichText::new("当前自定义范围内暂无月度数据")
+                .size(12.0)
+                .color(p.text_muted),
+        );
+    } else {
+        let chart_w = chart_w.max(160.0);
+        let chart_h = chart_h.max(136.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(chart_w, chart_h), Sense::click());
 
-    for step in 0..=3 {
-        let frac = step as f32 / 3.0;
-        let y = plot.bottom() - plot.height() * frac;
+        let plot = Rect::from_min_max(
+            pos2(rect.left() + 44.0, rect.top() + 18.0),
+            pos2(rect.right() - 8.0, rect.bottom() - 24.0),
+        );
+        let max_val = slice.iter().map(|(_, c)| *c).max().unwrap_or(1).max(1);
+        let total_in_range: usize = slice.iter().map(|(_, c)| *c).sum();
+        let peak_idx = slice
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, (_, c))| *c)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+
+        // Y-axis vertical spine + 4 horizontal gridlines with numeric ticks
         ui.painter().line_segment(
-            [pos2(plot.left(), y), pos2(plot.right(), y)],
-            Stroke::new(1.0_f32, p.border_hairline),
+            [pos2(plot.left(), plot.top()), pos2(plot.left(), plot.bottom())],
+            Stroke::new(1.0_f32, p.border_strong),
         );
-        let tick_val = ((max_val as f32) * frac).round() as usize;
-        ui.painter().text(
-            pos2(plot.left() - 6.0, y),
-            Align2::RIGHT_CENTER,
-            format_compact_num(tick_val),
-            FontId::monospace(10.0),
-            p.text_muted,
-        );
-    }
-
-    let n = slice.len().max(1);
-    let slot_w = plot.width() / n as f32;
-    let bar_w = (slot_w * 0.56).clamp(6.0, 22.0);
-    let hover_pos: Option<Pos2> = resp.hover_pos();
-    let mut hovered_info: Option<(&str, usize)> = None;
-    let label_step = (n / 6).max(1);
-
-    for (i, (ym, cnt)) in slice.iter().enumerate() {
-        let cx = plot.left() + slot_w * (i as f32 + 0.5);
-        let bh = if *cnt == 0 {
-            2.0
-        } else {
-            ((*cnt as f32 / max_val as f32) * plot.height()).max(4.0)
-        };
-        let bar_r = Rect::from_min_max(
-            pos2(cx - bar_w * 0.5, plot.bottom() - bh),
-            pos2(cx + bar_w * 0.5, plot.bottom()),
-        );
-        let is_hovered =
-            hover_pos.is_some_and(|hp| hp.x >= cx - slot_w * 0.5 && hp.x < cx + slot_w * 0.5);
-        if is_hovered {
-            hovered_info = Some((ym.as_str(), *cnt));
-        }
-        let fill = if i == peak_idx && *cnt > 0 {
-            p.accent
-        } else if is_hovered {
-            p.text_secondary
-        } else {
-            p.chart_bar_muted
-        };
-        ui.painter().rect_filled(bar_r, CornerRadius::same(3), fill);
-
-        if i % label_step == 0 || i + 1 == n {
-            let short = if ym.len() >= 7 { &ym[2..7] } else { ym.as_str() };
+        for step in 0..=3 {
+            let frac = step as f32 / 3.0;
+            let y = plot.bottom() - plot.height() * frac;
+            ui.painter().line_segment(
+                [pos2(plot.left(), y), pos2(plot.right(), y)],
+                Stroke::new(1.0_f32, p.border_hairline),
+            );
+            let tick_val = ((max_val as f32) * frac).round() as usize;
             ui.painter().text(
-                pos2(cx, plot.bottom() + 12.0),
-                Align2::CENTER_CENTER,
-                short,
-                FontId::monospace(9.5),
+                pos2(plot.left() - 6.0, y),
+                Align2::RIGHT_CENTER,
+                format_compact_num(tick_val),
+                FontId::monospace(10.0),
                 p.text_muted,
             );
         }
+
+        let n = slice.len().max(1);
+        let slot_w = plot.width() / n as f32;
+        let bar_w = (slot_w * 0.58).clamp(4.0, 24.0);
+        let hover_pos: Option<Pos2> = resp.hover_pos();
+        let mut hovered_idx: Option<usize> = None;
+        let label_step = (n / 6).max(1);
+
+        for (i, (ym, cnt)) in slice.iter().enumerate() {
+            let cx = plot.left() + slot_w * (i as f32 + 0.5);
+            let bh = if *cnt == 0 {
+                2.0
+            } else {
+                ((*cnt as f32 / max_val as f32) * plot.height()).max(4.0)
+            };
+            let bar_r = Rect::from_min_max(
+                pos2(cx - bar_w * 0.5, plot.bottom() - bh),
+                pos2(cx + bar_w * 0.5, plot.bottom()),
+            );
+            let is_hovered = hover_pos.is_some_and(|hp| {
+                hp.x >= cx - slot_w * 0.5
+                    && hp.x < cx + slot_w * 0.5
+                    && hp.y >= plot.top() - 8.0
+                    && hp.y <= plot.bottom() + 4.0
+            });
+            if is_hovered {
+                hovered_idx = Some(i);
+                ui.painter().rect_filled(
+                    Rect::from_min_max(
+                        pos2(cx - slot_w * 0.45, plot.top()),
+                        pos2(cx + slot_w * 0.45, plot.bottom()),
+                    ),
+                    CornerRadius::same(3),
+                    p.accent_soft,
+                );
+            }
+            let fill = if is_hovered {
+                p.accent
+            } else if i == peak_idx && *cnt > 0 {
+                p.accent
+            } else {
+                p.chart_bar_muted
+            };
+            ui.painter().rect_filled(bar_r, CornerRadius::same(3), fill);
+
+            if is_hovered {
+                ui.painter().text(
+                    pos2(cx, (bar_r.top() - 6.0).max(rect.top() + 8.0)),
+                    Align2::CENTER_CENTER,
+                    format_compact_num(*cnt),
+                    FontId::monospace(10.0),
+                    p.accent,
+                );
+            }
+
+            if i % label_step == 0 || i + 1 == n {
+                let short = if ym.len() >= 7 { &ym[2..7] } else { ym.as_str() };
+                ui.painter().text(
+                    pos2(cx, plot.bottom() + 12.0),
+                    Align2::CENTER_CENTER,
+                    short,
+                    FontId::monospace(9.5),
+                    p.text_muted,
+                );
+            }
+        }
+
+        if let Some(hi) = hovered_idx {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let (ym, cnt) = slice[hi];
+            let pct = if total_in_range > 0 {
+                *cnt as f32 * 100.0 / total_in_range as f32
+            } else {
+                0.0
+            };
+            let mom_line = if hi > 0 {
+                let prev = slice[hi - 1].1;
+                let diff = *cnt as isize - prev as isize;
+                if prev > 0 {
+                    let rate = diff as f32 * 100.0 / prev as f32;
+                    format!("\n较上月：{diff:+} 条（{rate:+.1}%）")
+                } else {
+                    format!("\n较上月：{diff:+} 条")
+                }
+            } else {
+                String::new()
+            };
+            if resp.clicked() {
+                clicked_month = Some(ym.clone());
+            }
+            resp.on_hover_text(format!(
+                "{ym}\n消息数：{cnt} 条（占当前范围 {pct:.1}%）{mom_line}\n点击查看该月统计排行榜"
+            ));
+        }
     }
 
-    if let Some((ym, cnt)) = hovered_info {
-        resp.on_hover_text(format!("{ym} · {cnt} 条消息"));
+    // Customizable range selector directly below the chart
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+        ui.label(RichText::new("统计范围").size(11.0).color(p.text_muted));
+        for (opt, label) in MonthlyChartRange::ALL {
+            let active = *range == opt;
+            let btn = egui::Button::new(
+                RichText::new(label)
+                    .size(11.5)
+                    .color(if active { p.accent } else { p.text_secondary }),
+            )
+            .fill(if active { p.accent_soft } else { p.bg_subtle })
+            .stroke(Stroke::new(
+                1.0_f32,
+                if active { p.accent } else { p.border_hairline },
+            ))
+            .corner_radius(CornerRadius::same(RADIUS_SM));
+            if ui
+                .add(btn)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                *range = opt;
+            }
+        }
+    });
+
+    if *range == MonthlyChartRange::Custom {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+            egui::ComboBox::from_id_salt(format!("{id_salt}_mstart"))
+                .selected_text(custom_start.as_str())
+                .width(86.0)
+                .show_ui(ui, |ui| {
+                    for (ym, _) in monthly {
+                        ui.selectable_value(custom_start, ym.clone(), ym.as_str());
+                    }
+                });
+            ui.label(RichText::new("至").size(11.5).color(p.text_muted));
+            egui::ComboBox::from_id_salt(format!("{id_salt}_mend"))
+                .selected_text(custom_end.as_str())
+                .width(86.0)
+                .show_ui(ui, |ui| {
+                    for (ym, _) in monthly {
+                        ui.selectable_value(custom_end, ym.clone(), ym.as_str());
+                    }
+                });
+        });
     }
+
+    clicked_month
 }
 
 fn days_in_month(year: i32, month: u32) -> u32 {

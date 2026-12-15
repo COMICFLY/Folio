@@ -343,9 +343,24 @@ pub fn render_message_card_highlighted(
             file_name,
             file_size,
             file_type,
+            md5,
             ..
         } => {
-            let local_file = resolve_media_path(wx_dir, path);
+            let local_file = resolve_media_path(wx_dir, path)
+                .or_else(|| cache.resolve_hardlink_file(wx_dir, md5, db))
+                .or_else(|| {
+                    if wx_dir.is_empty() || file_name.is_empty() || m.str_time.len() < 7 {
+                        return None;
+                    }
+                    let ym = &m.str_time[..7];
+                    let base = PathBuf::from(wx_dir);
+                    [
+                        base.join("msg").join("file").join(ym).join(file_name),
+                        base.join("FileStorage").join("File").join(ym).join(file_name),
+                    ]
+                    .into_iter()
+                    .find(|p| p.exists())
+                });
             let resp = Frame::new()
                 .fill(p.bg_surface)
                 .corner_radius(CornerRadius::same(10))
@@ -716,13 +731,17 @@ pub fn render_message_card_highlighted(
             let raw_path = resolve_media_path(wx_dir, path);
             let raw_thumb = resolve_media_path(wx_dir, thumb_path);
             let hl_video = cache.resolve_hardlink_media(wx_dir, raw_md5, true, db);
-            let ym_dir = (!wx_dir.is_empty() && !raw_md5.is_empty() && m.str_time.len() >= 7)
-                .then(|| {
-                    PathBuf::from(wx_dir)
-                        .join("FileStorage")
-                        .join("Video")
-                        .join(&m.str_time[..7])
-                });
+            let ym_dirs: Vec<PathBuf> =
+                if !wx_dir.is_empty() && !raw_md5.is_empty() && m.str_time.len() >= 7 {
+                    let ym = &m.str_time[..7];
+                    let base = PathBuf::from(wx_dir);
+                    vec![
+                        base.join("msg").join("video").join(ym),
+                        base.join("FileStorage").join("Video").join(ym),
+                    ]
+                } else {
+                    Vec::new()
+                };
 
             let video_file = raw_path
                 .as_deref()
@@ -730,7 +749,7 @@ pub fn render_message_card_highlighted(
                 .or_else(|| raw_thumb.as_deref().and_then(to_mp4_if_exists))
                 .or_else(|| hl_video.as_deref().and_then(to_mp4_if_exists))
                 .or_else(|| {
-                    ym_dir.as_ref().and_then(|dir| {
+                    ym_dirs.iter().find_map(|dir| {
                         let p = dir.join(format!("{raw_md5}.mp4"));
                         p.exists().then_some(p)
                     })
@@ -744,7 +763,7 @@ pub fn render_message_card_highlighted(
                         .filter(|jpg| jpg.exists())
                 })
                 .or_else(|| {
-                    ym_dir.as_ref().and_then(|dir| {
+                    ym_dirs.iter().find_map(|dir| {
                         let p = dir.join(format!("{raw_md5}.jpg"));
                         p.exists().then_some(p)
                     })
@@ -814,8 +833,8 @@ pub fn render_message_card_highlighted(
                                     egui::Label::new(
                                         RichText::new("定位文件").size(10.5).color(p.accent),
                                     )
-                                    .sense(Sense::click()),
-                                )
+                                    .selectable(false).sense(Sense::click()),
+                                ).on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
                                 reveal_in_explorer(vf);
@@ -1084,8 +1103,8 @@ pub fn render_merged_card_box(
                         if ui
                             .add(
                                 egui::Label::new(RichText::new(lbl).size(11.0).color(p.accent))
-                                    .sense(Sense::click()),
-                            )
+                                    .selectable(false).sense(Sense::click()),
+                            ).on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
                             if is_expanded {

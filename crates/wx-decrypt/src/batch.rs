@@ -2,10 +2,11 @@
 //! using streaming file I/O so multi-gigabyte `MSG*.db` collections decrypt fast with minimal RAM.
 
 use crate::dat::decode_dat_file;
-use crate::db_v3::decrypt_db_file_v3;
-use crate::db_v4::decrypt_db_file_v4;
+use crate::db_v3::{SQLITE_HEADER, decrypt_db_file_v3};
+use crate::db_v4::{decrypt_db_file_v4, decrypt_db_file_v4_with_enc_key};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -97,6 +98,77 @@ pub fn decrypt_db_dir_with_progress(
         } else {
             decrypt_db_file_v3(hex_key, path, &out_path)
         };
+
+        let mut guard = report.lock().unwrap();
+        match res {
+            Ok(()) => guard.succeeded += 1,
+            Err(e) => {
+                guard.failed += 1;
+                guard.errors.push(format!("{}: {e}", rel.display()));
+            }
+        }
+        drop(guard);
+        let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+        on_done(done, total);
+    });
+
+    Ok(report.into_inner().unwrap())
+}
+
+/// Parallel batch decryption for Weixin 4.1 / 4.2.x where each database has its own
+/// derived 32-byte `enc_key`, keyed by its 16-byte page-1 salt.
+pub fn decrypt_db_dir_v4_per_db(
+    key_map: &HashMap<[u8; 16], [u8; 32]>,
+    src_dir: &Path,
+    dest_dir: &Path,
+    skip_fts_caches: bool,
+    on_done: impl Fn(usize, usize) + Sync,
+) -> Result<BatchReport> {
+    use std::io::Read;
+
+    let files = collect_ext_files(src_dir, "db", skip_fts_caches)?;
+    let total = files.len();
+    std::fs::create_dir_all(dest_dir)?;
+
+    let report = Mutex::new(BatchReport {
+        total,
+        ..BatchReport::default()
+    });
+    let completed = AtomicUsize::new(0);
+
+    files.par_iter().for_each(|path| {
+        let rel = path.strip_prefix(src_dir).unwrap_or(path);
+        let out_path = dest_dir.join(rel);
+
+        let res: Result<()> = (|| {
+            let meta = std::fs::metadata(path)?;
+            if meta.len() < 4096 {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::copy(path, &out_path)?;
+                return Ok(());
+            }
+            let mut hdr = [0u8; 16];
+            {
+                let mut f = std::fs::File::open(path)?;
+                f.read_exact(&mut hdr)?;
+            }
+            if &hdr == SQLITE_HEADER {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::copy(path, &out_path)?;
+                return Ok(());
+            }
+            let Some(enc_key) = key_map.get(&hdr) else {
+                return Err(WxError::InvalidKey(format!(
+                    "no matching per-DB key for salt {}",
+                    hex::encode(hdr)
+                )));
+            };
+            decrypt_db_file_v4_with_enc_key(enc_key, path, &out_path)
+        })();
 
         let mut guard = report.lock().unwrap();
         match res {

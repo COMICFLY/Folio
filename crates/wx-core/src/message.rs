@@ -41,7 +41,7 @@ impl MessageType {
             (48, _) => Self::Position,
             (50, _) => Self::Voip,
             (66, _) => Self::OpenImBCard,
-            (10000, 4) | (10002, _) => Self::Pat,
+            (10000, 4) | (10002, _) | (49, 62) => Self::Pat,
             (10000, _) | (11000, _) | (37, _) => Self::System,
             (49, 6) | (49, 74) => Self::File,
             (49, 8) | (49, 47) => Self::Emoji,

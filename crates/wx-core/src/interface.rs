@@ -136,6 +136,11 @@ impl AppConfig {
 pub trait DataBaseBackend: Send + Sync {
     fn version(&self) -> WeChatVersion;
 
+    /// Auto-detected owner account `wxid` when determinable from the database (e.g. Weixin v4).
+    fn detected_my_wxid(&self) -> Option<String> {
+        None
+    }
+
     fn get_sessions(&self) -> Result<Vec<SessionSummary>>;
     fn get_contacts(&self) -> Result<Vec<Contact>>;
     fn get_contact_by_username(&self, wxid: &str) -> Result<Option<Contact>>;

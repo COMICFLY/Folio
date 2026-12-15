@@ -41,13 +41,32 @@ pub fn decrypt_db_bytes_v4(raw_key: &[u8; KEY_SIZE], encrypted: &[u8]) -> Result
     let salt = &encrypted[..SALT_SIZE];
     let mut enc_key = [0u8; KEY_SIZE];
     pbkdf2_hmac_sha512(raw_key, salt, ROUND_COUNT_V4, &mut enc_key);
+    decrypt_db_bytes_v4_with_enc_key(&enc_key, encrypted)
+}
 
+/// Decrypt a SQLCipher 4 database using an already-derived 32-byte `enc_key`
+/// (as extracted per-DB from Weixin 4.1 / 4.2.x `com.Tencent.WCDB.Config.Cipher` objects).
+pub fn decrypt_db_bytes_v4_with_enc_key(
+    enc_key: &[u8; KEY_SIZE],
+    encrypted: &[u8],
+) -> Result<Vec<u8>> {
+    if encrypted.len() < PAGE_SIZE || encrypted.len() % PAGE_SIZE != 0 {
+        return Err(WxError::DecryptionFailed(format!(
+            "invalid v4 database size: {} (must be a non-zero multiple of {PAGE_SIZE})",
+            encrypted.len()
+        )));
+    }
+    if &encrypted[..16] == SQLITE_HEADER {
+        return Ok(encrypted.to_vec());
+    }
+
+    let salt = &encrypted[..SALT_SIZE];
     let mac_salt: [u8; SALT_SIZE] = salt
         .try_into()
         .map(|s: [u8; SALT_SIZE]| s.map(|b| b ^ 0x3a))
         .unwrap();
     let mut mac_key = [0u8; KEY_SIZE];
-    pbkdf2_hmac_sha512(&enc_key, &mac_salt, 2, &mut mac_key);
+    pbkdf2_hmac_sha512(enc_key, &mac_salt, 2, &mut mac_key);
 
     let mut out = Vec::with_capacity(encrypted.len());
     for (idx, page) in encrypted.chunks_exact(PAGE_SIZE).enumerate() {
@@ -64,7 +83,7 @@ pub fn decrypt_db_bytes_v4(raw_key: &[u8; KEY_SIZE], encrypted: &[u8]) -> Result
         let iv = &region[cipher_len..cipher_len + IV_SIZE];
         let mut buf = region[..cipher_len].to_vec();
 
-        Aes256CbcDec::new_from_slices(&enc_key, iv)
+        Aes256CbcDec::new_from_slices(enc_key, iv)
             .map_err(|e| WxError::DecryptionFailed(e.to_string()))?
             .decrypt_padded_mut::<NoPadding>(&mut buf)
             .map_err(|e| WxError::DecryptionFailed(format!("v4 page {page_no}: {e}")))?;
@@ -95,12 +114,22 @@ pub fn verify_db_key_v4(raw_key: &[u8; KEY_SIZE], first_page: &[u8]) -> bool {
     let salt = &first_page[..SALT_SIZE];
     let mut enc_key = [0u8; KEY_SIZE];
     pbkdf2_hmac_sha512(raw_key, salt, ROUND_COUNT_V4, &mut enc_key);
+    verify_raw_enc_key_v4(&enc_key, first_page)
+}
+
+/// Fast HMAC-SHA512 verification for an already-derived 32-byte SQLCipher 4 `enc_key`
+/// (only 2 PBKDF2 rounds to derive `mac_key`, used by Weixin 4.1 / 4.2.x per-DB scanning).
+pub fn verify_raw_enc_key_v4(enc_key: &[u8; KEY_SIZE], first_page: &[u8]) -> bool {
+    if first_page.len() < PAGE_SIZE {
+        return false;
+    }
+    let salt = &first_page[..SALT_SIZE];
     let mac_salt: [u8; SALT_SIZE] = salt
         .try_into()
         .map(|s: [u8; SALT_SIZE]| s.map(|b| b ^ 0x3a))
         .unwrap();
     let mut mac_key = [0u8; KEY_SIZE];
-    pbkdf2_hmac_sha512(&enc_key, &mac_salt, 2, &mut mac_key);
+    pbkdf2_hmac_sha512(enc_key, &mac_salt, 2, &mut mac_key);
     verify_page_hmac_v4(&mac_key, &first_page[SALT_SIZE..PAGE_SIZE], 1).is_ok()
 }
 
@@ -141,7 +170,36 @@ pub fn decrypt_db_file_v4(
     let out_path = out_path.as_ref();
     let key = parse_hex_key(hex_key)?;
     let encrypted = std::fs::read(in_path)?;
-    let mut decrypted = decrypt_db_bytes_v4(&key, &encrypted)?;
+    if encrypted.len() >= PAGE_SIZE && &encrypted[..16] != SQLITE_HEADER {
+        let salt = &encrypted[..SALT_SIZE];
+        let mut enc_key = [0u8; KEY_SIZE];
+        pbkdf2_hmac_sha512(&key, salt, ROUND_COUNT_V4, &mut enc_key);
+        decrypt_db_file_v4_from_bytes(&enc_key, &encrypted, in_path, out_path)
+    } else {
+        decrypt_db_file_v4_from_bytes(&key, &encrypted, in_path, out_path)
+    }
+}
+
+/// Decrypt a v4 database file (plus its committed `-wal` frames) using an already-derived
+/// 32-byte `enc_key` (Weixin 4.1 / 4.2.x per-DB key mode).
+pub fn decrypt_db_file_v4_with_enc_key(
+    enc_key: &[u8; KEY_SIZE],
+    in_path: impl AsRef<Path>,
+    out_path: impl AsRef<Path>,
+) -> Result<()> {
+    let in_path = in_path.as_ref();
+    let out_path = out_path.as_ref();
+    let encrypted = std::fs::read(in_path)?;
+    decrypt_db_file_v4_from_bytes(enc_key, &encrypted, in_path, out_path)
+}
+
+fn decrypt_db_file_v4_from_bytes(
+    enc_key: &[u8; KEY_SIZE],
+    encrypted: &[u8],
+    in_path: &Path,
+    out_path: &Path,
+) -> Result<()> {
+    let mut decrypted = decrypt_db_bytes_v4_with_enc_key(enc_key, encrypted)?;
     clear_wal_header_flags(&mut decrypted);
 
     // Fold committed SQLCipher 4 WAL frames (`*.db-wal`) so live incremental messages are included
@@ -152,14 +210,12 @@ pub fn decrypt_db_file_v4(
         && let Some(committed) = parse_committed_wal(&wal_bytes, PAGE_SIZE)
     {
         let salt = &encrypted[..SALT_SIZE];
-        let mut enc_key = [0u8; KEY_SIZE];
-        pbkdf2_hmac_sha512(&key, salt, ROUND_COUNT_V4, &mut enc_key);
         let mac_salt: [u8; SALT_SIZE] = salt
             .try_into()
             .map(|s: [u8; SALT_SIZE]| s.map(|b| b ^ 0x3a))
             .unwrap();
         let mut mac_key = [0u8; KEY_SIZE];
-        pbkdf2_hmac_sha512(&enc_key, &mac_salt, 2, &mut mac_key);
+        pbkdf2_hmac_sha512(enc_key, &mac_salt, 2, &mut mac_key);
 
         let mut overlay: Vec<(u32, [u8; PAGE_SIZE])> = Vec::with_capacity(committed.pages.len());
         let mut all_valid = true;
@@ -170,7 +226,7 @@ pub fn decrypt_db_file_v4(
                 all_valid = false;
                 break;
             };
-            match decrypt_page_v4(&enc_key, &mac_key, enc_page, pgno) {
+            match decrypt_page_v4(enc_key, &mac_key, enc_page, pgno) {
                 Ok(mut dec) => {
                     if pgno == 1 {
                         clear_wal_header_flags(&mut dec);

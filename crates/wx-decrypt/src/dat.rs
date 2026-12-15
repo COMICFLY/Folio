@@ -3,7 +3,10 @@
 
 use aes::Aes128;
 use aes::cipher::{BlockDecrypt, KeyInit, generic_array::GenericArray};
+use md5::{Digest, Md5};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 use wx_core::{Result, WxError};
 
 pub const V4_MAGIC_V1: &[u8; 6] = b"\x07\x08V1\x08\x07";
@@ -11,6 +14,175 @@ pub const V4_MAGIC_V2: &[u8; 6] = b"\x07\x08V2\x08\x07";
 pub const V4_AES_KEY_V1: &[u8; 16] = b"cfcd208495d565ef";
 pub const V4_AES_KEY_V2: &[u8; 16] = b"43e7d25eb1b9bb64";
 const V4_HEADER_LEN: usize = 15;
+
+#[derive(Default)]
+struct V4V2KeyCache {
+    wxid: String,
+    verified: Option<([u8; 16], u8)>,
+    candidates: Vec<([u8; 16], u8)>,
+}
+
+fn v4_v2_cache() -> &'static RwLock<V4V2KeyCache> {
+    static CACHE: OnceLock<RwLock<V4V2KeyCache>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(V4V2KeyCache::default()))
+}
+
+/// Strip `_<4hex>` or trailing `_<suffix>` from a Weixin v4 account folder/wxid.
+fn clean_wxid_for_v2(wxid: &str) -> String {
+    let trimmed = wxid.trim();
+    if let Some((prefix, suffix)) = trimmed.rsplit_once('_')
+        && suffix.len() == 4
+        && suffix.chars().all(|c| c.is_ascii_hexdigit())
+        && !prefix.is_empty()
+    {
+        return prefix.to_string();
+    }
+    trimmed.to_string()
+}
+
+/// Collect unique numeric `code` values from Weixin `kvcomm/key_<code>_*.statistic` files.
+fn collect_kvcomm_codes() -> Vec<String> {
+    let mut dirs = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let base = PathBuf::from(appdata).join("Tencent");
+        dirs.push(base.join("xwechat").join("net").join("kvcomm"));
+        dirs.push(base.join("xwechat").join("ilink").join("kvcomm"));
+        let legacy = base.join("WeChat");
+        if let Ok(entries) = std::fs::read_dir(legacy) {
+            for e in entries.flatten() {
+                dirs.push(e.path().join("kvcomm"));
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut codes = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(s) = name.to_str() else { continue };
+            if let Some(rest) = s.strip_prefix("key_")
+                && s.ends_with(".statistic")
+                && let Some((code, _)) = rest.split_once('_')
+                && !code.is_empty()
+                && code.chars().all(|c| c.is_ascii_digit())
+                && seen.insert(code.to_string())
+            {
+                codes.push(code.to_string());
+            }
+        }
+    }
+    codes
+}
+
+fn md5_hex16(input: &str) -> [u8; 16] {
+    let mut h = Md5::new();
+    h.update(input.as_bytes());
+    let hex_str = hex::encode(h.finalize());
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&hex_str.as_bytes()[..16]);
+    out
+}
+
+fn build_v2_candidates(wxid: &str) -> Vec<([u8; 16], u8)> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |key: [u8; 16], xor: u8| {
+        if seen.insert((key, xor)) {
+            out.push((key, xor));
+        }
+    };
+
+    let codes = collect_kvcomm_codes();
+    let clean = clean_wxid_for_v2(wxid);
+    let mut wxid_variants = Vec::new();
+    if !clean.is_empty() {
+        wxid_variants.push(clean.as_str());
+    }
+    if !wxid.is_empty() && wxid != clean {
+        wxid_variants.push(wxid);
+    }
+
+    for code in &codes {
+        let xor_key = (code.parse::<u64>().unwrap_or(0) & 0xFF) as u8;
+        for w in &wxid_variants {
+            push(md5_hex16(&format!("{code}{w}")), xor_key);
+            push(md5_hex16(&format!("{w}{code}")), xor_key);
+        }
+        push(md5_hex16(code), xor_key);
+    }
+    // Keep legacy fixed V2 key as final fallback
+    push(*V4_AES_KEY_V2, 0);
+    out
+}
+
+/// Pre-configure offline Weixin 4.x V2 `.dat` image decryption keys derived from
+/// `%APPDATA%\Tencent\xwechat\{net,ilink}\kvcomm\key_<code>_*.statistic` and the account `wxid`.
+pub fn configure_v4_image_keys(wxid: &str) {
+    let candidates = build_v2_candidates(wxid);
+    if let Ok(mut guard) = v4_v2_cache().write() {
+        if guard.wxid != wxid || guard.candidates.is_empty() {
+            guard.wxid = wxid.to_string();
+            guard.verified = None;
+            guard.candidates = candidates;
+        }
+    }
+}
+
+fn v4_block_is_valid_image(block16: &[u8]) -> bool {
+    detect_image_format(block16) != ImageFormat::Unknown || block16.starts_with(b"wxgf")
+}
+
+fn resolve_v4_v2_key(data: &[u8], xor_hint: Option<u8>) -> ([u8; 16], u8) {
+    if data.len() < V4_HEADER_LEN + 16 {
+        return (*V4_AES_KEY_V2, xor_hint.unwrap_or(0));
+    }
+    let first_block = &data[V4_HEADER_LEN..V4_HEADER_LEN + 16];
+
+    // Fast path: check already-verified key
+    if let Ok(guard) = v4_v2_cache().read()
+        && let Some((k, x)) = guard.verified
+    {
+        let mut blk = [0u8; 16];
+        blk.copy_from_slice(first_block);
+        Aes128::new(GenericArray::from_slice(&k))
+            .decrypt_block(GenericArray::from_mut_slice(&mut blk));
+        if v4_block_is_valid_image(&blk) {
+            return (k, x);
+        }
+    }
+
+    // Build/fetch candidate list
+    let candidates = {
+        let read_cands = v4_v2_cache()
+            .read()
+            .ok()
+            .map(|g| g.candidates.clone())
+            .unwrap_or_default();
+        if read_cands.is_empty() {
+            build_v2_candidates("")
+        } else {
+            read_cands
+        }
+    };
+
+    for &(k, x) in &candidates {
+        let mut blk = [0u8; 16];
+        blk.copy_from_slice(first_block);
+        Aes128::new(GenericArray::from_slice(&k))
+            .decrypt_block(GenericArray::from_mut_slice(&mut blk));
+        if v4_block_is_valid_image(&blk) {
+            if let Ok(mut guard) = v4_v2_cache().write() {
+                guard.verified = Some((k, x));
+            }
+            return (k, x);
+        }
+    }
+
+    (*V4_AES_KEY_V2, xor_hint.unwrap_or(0))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
@@ -90,14 +262,33 @@ pub fn detect_v3_xor_key(data: &[u8]) -> Option<(u8, ImageFormat)> {
 
 /// Decodes either a WeChat v3 or v4 `.dat` image buffer in memory.
 pub fn decode_dat_bytes(data: &[u8], xor_key_hint: Option<u8>) -> Result<(Vec<u8>, ImageFormat)> {
-    if let Some(aes_key) = is_v4_dat(data) {
-        return decode_dat_v4_bytes(data, aes_key, xor_key_hint.unwrap_or(0));
+    if data.len() >= V4_HEADER_LEN {
+        if &data[0..6] == V4_MAGIC_V1 {
+            return decode_dat_v4_bytes(data, V4_AES_KEY_V1, xor_key_hint.unwrap_or(0));
+        }
+        if &data[0..6] == V4_MAGIC_V2 {
+            let (aes_key, derived_xor) = resolve_v4_v2_key(data, xor_key_hint);
+            // Prefer the derived kvcomm XOR key (`code & 0xFF`) when non-zero; fall back to hint
+            let effective_xor = if derived_xor != 0 {
+                derived_xor
+            } else {
+                xor_key_hint.unwrap_or(0)
+            };
+            return decode_dat_v4_bytes(data, &aes_key, effective_xor);
+        }
     }
-    let (key, fmt) = match xor_key_hint {
-        Some(k) => (k, ImageFormat::Unknown),
-        None => detect_v3_xor_key(data).ok_or_else(|| {
-            WxError::UnsupportedFormat("cannot infer v3 .dat XOR key from header".into())
-        })?,
+    // Always prefer header-detected XOR key (handles raw unencrypted images with key=0 as well as
+    // any single-byte XOR key, even if `xor_key_hint` is stale or `Some(0)` on Weixin v4).
+    let (key, fmt) = match detect_v3_xor_key(data) {
+        Some(pair) => pair,
+        None => match xor_key_hint {
+            Some(k) => (k, ImageFormat::Unknown),
+            None => {
+                return Err(WxError::UnsupportedFormat(
+                    "cannot infer v3 .dat XOR key from header".into(),
+                ));
+            }
+        },
     };
     let decoded: Vec<u8> = data.iter().map(|&b| b ^ key).collect();
     let detected = detect_image_format(&decoded);
@@ -135,7 +326,8 @@ fn decode_dat_v4_bytes(
     for block in decrypted_head.chunks_exact_mut(16) {
         cipher.decrypt_block(GenericArray::from_mut_slice(block));
     }
-    // Strip PKCS7 padding if valid
+    // Strip PKCS7 padding if valid, and clamp to `aes_size` (Weixin 4.1/4.2 V2 places a
+    // 16-byte device-dependent trailer right after the `aes_size` ciphertext block).
     if let Some(&pad) = decrypted_head.last() {
         let p = pad as usize;
         if p >= 1
@@ -147,6 +339,9 @@ fn decode_dat_v4_bytes(
         {
             decrypted_head.truncate(decrypted_head.len() - p);
         }
+    }
+    if decrypted_head.len() > aes_size {
+        decrypted_head.truncate(aes_size);
     }
 
     let rest = &body[aes_padded_len..];

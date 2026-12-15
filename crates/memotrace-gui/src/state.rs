@@ -302,6 +302,25 @@ impl JumpTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonthlyChartRange {
+    Last6,
+    Last12,
+    Last24,
+    All,
+    Custom,
+}
+
+impl MonthlyChartRange {
+    pub const ALL: [(Self, &'static str); 5] = [
+        (Self::Last6, "近6月"),
+        (Self::Last12, "近12月"),
+        (Self::Last24, "近24月"),
+        (Self::All, "全部"),
+        (Self::Custom, "自定义"),
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollGoal {
     None,
     Target(JumpTarget),
@@ -609,6 +628,9 @@ pub struct FolioApp {
     pub stats_calendar_show_all: bool,
     pub stats_focus_date: Option<NaiveDate>,
     pub stats_focus_weekday_hour: Option<(usize, usize)>,
+    pub stats_monthly_range: MonthlyChartRange,
+    pub stats_monthly_start: String,
+    pub stats_monthly_end: String,
     pub stats_history: Vec<StatsSnapshot>,
     pub stats_loading: bool,
     pub stats_seq: u64,
@@ -644,6 +666,9 @@ pub struct FolioApp {
     pub chat_stats_modal_end_date: String,
     pub chat_stats_modal_type: StatsTypeFilter,
     pub chat_stats_modal_direction: StatsDirectionFilter,
+    pub chat_stats_monthly_range: MonthlyChartRange,
+    pub chat_stats_monthly_start: String,
+    pub chat_stats_monthly_end: String,
     pub chat_stats_modal_report: Option<MessageStatsReport>,
     pub chat_stats_modal_loading: bool,
     pub chat_stats_modal_seq: u64,
@@ -816,6 +841,9 @@ impl FolioApp {
             stats_rank_tab: StatsRankTab::TopChats,
             stats_calendar_year: None,
             stats_calendar_show_all: false,
+            stats_monthly_range: MonthlyChartRange::Last12,
+            stats_monthly_start: String::new(),
+            stats_monthly_end: String::new(),
             stats_focus_date: None,
             stats_focus_weekday_hour: None,
             stats_history: Vec::new(),
@@ -852,6 +880,9 @@ impl FolioApp {
             chat_stats_modal_report: None,
             chat_stats_modal_loading: false,
             chat_stats_modal_seq: 0,
+            chat_stats_monthly_range: MonthlyChartRange::Last12,
+            chat_stats_monthly_start: String::new(),
+            chat_stats_monthly_end: String::new(),
             export_format: ExportFormatChoice::Html,
             export_log: String::new(),
             imported_archives: Vec::new(),
@@ -1080,6 +1111,14 @@ impl FolioApp {
         }
         match wx_db::open_database(&dir) {
             Ok(backend) => {
+                if let Some(real_wxid) = backend.detected_my_wxid()
+                    && !real_wxid.is_empty()
+                    && self.config.my_wxid != real_wxid
+                {
+                    self.config.my_wxid = real_wxid;
+                    let _ = self.config.save(&self.config_path);
+                }
+                wx_decrypt::configure_v4_image_keys(&self.config.my_wxid);
                 let arc_db: Arc<dyn DataBaseBackend> = Arc::from(backend);
                 self.db = Some(arc_db.clone());
                 self.global_search_hits.clear();

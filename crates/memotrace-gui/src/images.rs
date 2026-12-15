@@ -333,6 +333,15 @@ impl ImageCache {
                 let base = Path::new(wx_dir);
                 let rel_candidates: Vec<PathBuf> = if is_video {
                     let mut v = Vec::new();
+                    // Weixin v4: `msg/video/<YYYY-MM>/<file_name>`
+                    if !info.dir1.is_empty() {
+                        v.push(base.join("msg").join("video").join(&info.dir1).join(&info.file_name));
+                    }
+                    if !info.dir2.is_empty() {
+                        v.push(base.join("msg").join("video").join(&info.dir2).join(&info.file_name));
+                    }
+                    v.push(base.join("msg").join("video").join(&info.file_name));
+                    // WeChat v3: `FileStorage/Video/...`
                     if !info.dir2.is_empty() {
                         v.push(
                             base.join("FileStorage")
@@ -361,30 +370,115 @@ impl ImageCache {
                     v.push(base.join("FileStorage").join("Video").join(&info.file_name));
                     v
                 } else {
-                    vec![
+                    let mut v = Vec::new();
+                    // Weixin v4: `msg/attach/<dir1>/<YYYY-MM>/Img/<file_name>`
+                    if !info.dir1.is_empty() && !info.dir2.is_empty() {
+                        v.push(
+                            base.join("msg")
+                                .join("attach")
+                                .join(&info.dir1)
+                                .join(&info.dir2)
+                                .join("Img")
+                                .join(&info.file_name),
+                        );
+                        if let Some(stem) = info.file_name.strip_suffix(".dat") {
+                            v.push(
+                                base.join("msg")
+                                    .join("attach")
+                                    .join(&info.dir1)
+                                    .join(&info.dir2)
+                                    .join("Img")
+                                    .join(format!("{stem}_t.dat")),
+                            );
+                        }
+                    }
+                    // WeChat v3: `FileStorage/MsgAttach/...`
+                    v.push(
                         base.join("FileStorage")
                             .join("MsgAttach")
                             .join(&info.dir1)
                             .join("Image")
                             .join(&info.dir2)
                             .join(&info.file_name),
+                    );
+                    v.push(
                         base.join("FileStorage")
                             .join("MsgAttach")
                             .join(&info.dir1)
                             .join("Thumb")
                             .join(&info.dir2)
                             .join(&info.file_name),
+                    );
+                    v.push(
                         base.join("FileStorage")
                             .join("Image")
                             .join(&info.dir2)
                             .join(&info.file_name),
-                    ]
+                    );
+                    v
                 };
                 for c in rel_candidates {
                     if c.exists() {
                         found = Some(c);
                         break;
                     }
+                }
+            }
+        }
+        self.hardlink_cache.insert(cache_key, found.clone());
+        found
+    }
+
+    /// Cached lookup of a WeChat file attachment via `HardLinkFile.db` (v3) or `hardlink.db` (v4).
+    pub fn resolve_hardlink_file(
+        &mut self,
+        wx_dir: &str,
+        md5: &str,
+        db: Option<&Arc<dyn DataBaseBackend>>,
+    ) -> Option<PathBuf> {
+        if md5.is_empty() || wx_dir.is_empty() {
+            return None;
+        }
+        let cache_key = format!("hlf:{md5}");
+        if let Some(cached) = self.hardlink_cache.get(&cache_key) {
+            return cached.clone();
+        }
+        let mut found = None;
+        if let Some(backend) = db
+            && let Ok(Some(info)) = backend.get_hardlink_file(md5)
+        {
+            let base = Path::new(wx_dir);
+            let mut candidates = Vec::new();
+            // Weixin v4: `msg/file/<YYYY-MM>/<file_name>`
+            if !info.dir1.is_empty() {
+                candidates.push(base.join("msg").join("file").join(&info.dir1).join(&info.file_name));
+            }
+            if !info.dir2.is_empty() {
+                candidates.push(base.join("msg").join("file").join(&info.dir2).join(&info.file_name));
+            }
+            candidates.push(base.join("msg").join("file").join(&info.file_name));
+            // WeChat v3: `FileStorage/File/<YYYY-MM>/<file_name>`
+            if !info.dir2.is_empty() {
+                candidates.push(
+                    base.join("FileStorage")
+                        .join("File")
+                        .join(&info.dir2)
+                        .join(&info.file_name),
+                );
+            }
+            if !info.dir1.is_empty() {
+                candidates.push(
+                    base.join("FileStorage")
+                        .join("File")
+                        .join(&info.dir1)
+                        .join(&info.file_name),
+                );
+            }
+            candidates.push(base.join("FileStorage").join("File").join(&info.file_name));
+            for c in candidates {
+                if c.exists() {
+                    found = Some(c);
+                    break;
                 }
             }
         }
