@@ -1,0 +1,21 @@
+[package]
+name = "memotrace-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "Folio"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+eframe.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+rfd.workspace = true
+serde_json.workspace = true
+wx-core = { path = "../wx-core" }
+wx-db = { path = "../wx-db" }
+wx-decrypt = { path = "../wx-decrypt" }
+wx-exporter = { path = "../wx-exporter" }
+wx-media = { path = "../wx-media" }

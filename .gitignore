@@ -1,0 +1,24 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local user data, configs, databases & archives (never commit personal data)
+folio_config.json
+folio_data/
+folio_exports/
+folio_imports/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Internal dev docs
+ARCHITECTURE.md
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

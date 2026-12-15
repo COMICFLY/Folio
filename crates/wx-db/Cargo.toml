@@ -1,0 +1,20 @@
+[package]
+name = "wx-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+hex.workspace = true
+jieba-rs.workspace = true
+lz4_flex.workspace = true
+md-5.workspace = true
+quick-xml.workspace = true
+rayon.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+walkdir.workspace = true
+wx-core = { path = "../wx-core" }
+zstd.workspace = true
