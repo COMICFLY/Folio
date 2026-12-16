@@ -1,0 +1,11 @@
+[package]
+name = "wx-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rayon.workspace = true
+silk-decoder-rs = "0.1"
+wx-core = { path = "../wx-core" }
+wx-decrypt = { path = "../wx-decrypt" }

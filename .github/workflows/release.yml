@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Folio (release)
+        run: cargo build --release -p folio-gui
+
+      - name: Package release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target\release\Folio.exe" "dist\Folio-windows-x86_64.exe"
+          Compress-Archive -Path "target\release\Folio.exe", "README.md" -DestinationPath "dist\Folio-windows-x86_64.zip" -Force
+          $hashExe = (Get-FileHash "dist\Folio-windows-x86_64.exe" -Algorithm SHA256).Hash.ToLower()
+          $hashZip = (Get-FileHash "dist\Folio-windows-x86_64.zip" -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$hashExe  Folio-windows-x86_64.exe"
+            "$hashZip  Folio-windows-x86_64.zip"
+          ) | Set-Content -Encoding utf8 "dist\SHA256SUMS.txt"
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Folio ${{ github.ref_name }}"
+          draft: false
+          prerelease: false
+          body: |
+            ## Folio · 拾笺 ${{ github.ref_name }}
+
+            **拾起旧日信笺，本地归档私藏** —— 纯 Rust 原生 Windows 本地归档与离线阅读工具。
+
+            ### 本次更新
+            - 全面适配新版客户端本地归档与媒体预览（支持高清原图 `_h.dat` 优先加载、V2 媒体离线解析与长图清晰度优化）
+            - 联系人列表过滤优化、单聊转发归属修正、拍一拍消息还原
+            - 大幅提升新版数据库加载与会话切换速度（联系人缓存、分片并行查询、SQL 侧分页与时间范围下推）
+            - 月度消息柱状图全面升级：新增纵坐标与网格线、悬停详细数据与环比提示、点击柱条跳转当月排行、图表下方自定义统计范围
+
+            ### 使用说明
+            下载下方 `Folio-windows-x86_64.exe` 或 `Folio-windows-x86_64.zip` 解压即可直接运行，无需安装，全程 100% 本地离线。
+          files: |
+            dist/Folio-windows-x86_64.exe
+            dist/Folio-windows-x86_64.zip
+            dist/SHA256SUMS.txt
