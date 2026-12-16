@@ -77,7 +77,7 @@ pub fn extract_attr(xml: &str, tag_name: &str, attr_name: &str) -> Option<String
                 if e.name().as_ref() == tag_name {
                     for attr in e.attributes().flatten() {
                         if attr.key.as_ref() == attr_name {
-                            return Some(attr.value.into_owned());
+                            return Some(unescape_xml_entities(&attr.value));
                         }
                     }
                 }
@@ -438,7 +438,10 @@ pub fn build_payload(msg_type: MessageType, raw_type: i64, content: &str) -> Mes
             audio_text: String::new(),
         },
         MessageType::Emoji => MessagePayload::Emoji {
-            url: extract_attr(content, "emoji", "cdnurl").unwrap_or_default(),
+            url: extract_attr(content, "emoji", "cdnurl")
+                .filter(|s| !s.is_empty())
+                .or_else(|| extract_attr(content, "emoji", "externurl"))
+                .unwrap_or_default(),
             thumb_url: extract_attr(content, "emoji", "thumburl").unwrap_or_default(),
             md5: extract_attr(content, "emoji", "md5").unwrap_or_default(),
             description: extract_tag_text(content, "title").unwrap_or_default(),

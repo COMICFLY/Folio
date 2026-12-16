@@ -665,8 +665,15 @@ impl DataBaseBackend for DatabaseV4 {
         }
         let conn = Self::open_ro(&self.emoticon_db)?;
         let col = if thumb { "thumb_url" } else { "cdn_url" };
-        let sql = format!("SELECT {col} FROM kNonStoreEmoticonTable WHERE md5 = ?1");
-        Ok(conn.query_row(&sql, [md5], |r| r.get::<_, String>(0)).ok())
+        for table in ["kNonStoreEmoticonTable", "kStoreEmoticonTable"] {
+            let sql = format!("SELECT {col} FROM {table} WHERE md5 = ?1");
+            if let Ok(url) = conn.query_row(&sql, [md5], |r| r.get::<_, String>(0))
+                && !url.trim().is_empty()
+            {
+                return Ok(Some(url.replace("&amp;", "&")));
+            }
+        }
+        Ok(None)
     }
 
     fn get_hardlink_image(&self, md5: &str) -> Result<Option<HardLinkMedia>> {

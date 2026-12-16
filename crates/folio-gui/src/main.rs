@@ -49,6 +49,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Folio · 拾笺")
         .with_decorations(false)
+        .with_transparent(true)
         .with_inner_size([1240.0, 800.0])
         .with_min_inner_size([720.0, 520.0]);
     if let Some(icon) = load_app_icon() {
@@ -72,7 +73,7 @@ fn main() -> eframe::Result<()> {
 
 impl eframe::App for FolioApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::palette().bg_app.to_normalized_gamma_f32()
+        [0.0, 0.0, 0.0, 0.0]
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -85,6 +86,7 @@ impl eframe::App for FolioApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         } else if self.busy
             || self.stats_loading
+            || self.person_detail_loading
             || self.chat_active_dates_loading
             || self.global_search_loading
             || self.chat_search_loading
@@ -96,7 +98,7 @@ impl eframe::App for FolioApp {
         // Handle frameless window edge/corner resize when unmaximized
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         #[cfg(windows)]
-        apply_win11_rounded_corners(is_maximized, self.config.dark_mode);
+        apply_win11_glass_backdrop(is_maximized, self.config.dark_mode);
         if !is_maximized {
             handle_window_resize(ctx);
         }
@@ -235,6 +237,9 @@ impl eframe::App for FolioApp {
         if self.stats_preview_open {
             self.ui_stats_preview_modal(ctx);
         }
+        if self.person_detail_open {
+            self.ui_person_detail_modal(ctx);
+        }
 
         self.ui_lightbox_overlay(ctx);
 
@@ -255,15 +260,24 @@ impl eframe::App for FolioApp {
     }
 }
 
-/// Apply native Windows 11 DWM rounded corners & theme-matched border color to our frameless window.
+/// Apply native Windows 11 DWM Acrylic Gaussian blur backdrop, rounded corners,
+/// immersive dark mode, and theme-matched border color to our frameless window.
 #[cfg(windows)]
-fn apply_win11_rounded_corners(maximized: bool, dark_mode: bool) {
+fn apply_win11_glass_backdrop(maximized: bool, dark_mode: bool) {
     use std::sync::atomic::{AtomicU8, Ordering};
 
     static LAST_STATE: AtomicU8 = AtomicU8::new(0);
     let desired: u8 = 1 | if maximized { 2 } else { 0 } | if dark_mode { 4 } else { 0 };
     if LAST_STATE.load(Ordering::Relaxed) == desired {
         return;
+    }
+
+    #[repr(C)]
+    struct Margins {
+        cx_left_width: i32,
+        cx_right_width: i32,
+        cy_top_height: i32,
+        cy_bottom_height: i32,
     }
 
     #[link(name = "user32")]
@@ -279,6 +293,7 @@ fn apply_win11_rounded_corners(maximized: bool, dark_mode: bool) {
             pv_attribute: *const std::ffi::c_void,
             cb_attribute: u32,
         ) -> i32;
+        fn DwmExtendFrameIntoClientArea(hwnd: isize, p_mar_inset: *const Margins) -> i32;
     }
 
     let title_w: Vec<u16> = "Folio · 拾笺\0".encode_utf16().collect();
@@ -290,20 +305,44 @@ fn apply_win11_rounded_corners(maximized: bool, dark_mode: bool) {
         return;
     }
 
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
     const DWMWCP_DONOTROUND: u32 = 1;
     const DWMWCP_ROUND: u32 = 2;
+    const DWMSBT_TRANSIENTWINDOW: u32 = 3; // Acrylic Gaussian blur
 
+    let margins = Margins {
+        cx_left_width: -1,
+        cx_right_width: -1,
+        cy_top_height: -1,
+        cy_bottom_height: -1,
+    };
+    let dark_val: i32 = if dark_mode { 1 } else { 0 };
     let corner_pref: u32 = if maximized { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+    let backdrop_type: u32 = DWMSBT_TRANSIENTWINDOW;
     // COLORREF is 0x00BBGGRR
-    let border_color: u32 = if dark_mode { 0x002D_3034 } else { 0x00CC_D0D6 };
+    let border_color: u32 = if dark_mode { 0x003A_3834 } else { 0x00C8_C4BC };
 
     unsafe {
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_val as *const i32 as *const std::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
             &corner_pref as *const u32 as *const std::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop_type as *const u32 as *const std::ffi::c_void,
             std::mem::size_of::<u32>() as u32,
         );
         let _ = DwmSetWindowAttribute(

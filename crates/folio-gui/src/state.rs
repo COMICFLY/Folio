@@ -3,9 +3,10 @@
 use crate::audio::VoicePlayer;
 use crate::images::ImageCache;
 use crate::stats::{
-    MessageStatsReport, SpeakerSort, StatsDatePreset, StatsDirectionFilter, StatsPreviewQuery,
-    StatsPreviewResult, StatsPreviewTarget, StatsQuery, StatsScope, StatsTypeFilter,
-    compute_message_stats, query_stats_preview_messages, time_range_for_stats_preset,
+    MessageStatsReport, PersonDetailQuery, PersonDetailReport, SpeakerSort, StatsDatePreset,
+    StatsDirectionFilter, StatsPreviewQuery, StatsPreviewResult, StatsPreviewTarget, StatsQuery,
+    StatsScope, StatsTypeFilter, compute_message_stats, compute_person_detail,
+    query_stats_preview_messages, time_range_for_stats_preset,
 };
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
 use eframe::egui::Vec2;
@@ -86,19 +87,6 @@ impl ExportFormatChoice {
         }
     }
 
-    pub fn short_title(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Html => ("网页归档", "还原图文与气泡排版"),
-            Self::Pdf => ("PDF 文档", "适合打印与长期保存"),
-            Self::Docx => ("Word 文档", "可二次编辑整理"),
-            Self::Xlsx => ("Excel 表格", "按时间与字段分列"),
-            Self::Csv => ("CSV 表格", "通用数据分析格式"),
-            Self::Markdown => ("Markdown", "按日期分节的笔记格式"),
-            Self::Json => ("JSON 数据", "结构化字段与分块"),
-            Self::Txt => ("TXT 纯文本", "轻量简洁纯文字记录"),
-        }
-    }
-
     pub fn to_exporter_fmt(self) -> wx_exporter::ExportFormat {
         match self {
             Self::Html => wx_exporter::ExportFormat::Html,
@@ -110,6 +98,10 @@ impl ExportFormatChoice {
             Self::Json => wx_exporter::ExportFormat::Json,
             Self::Txt => wx_exporter::ExportFormat::Txt,
         }
+    }
+
+    pub fn supports_media(self) -> bool {
+        self.to_exporter_fmt().supports_media()
     }
 }
 
@@ -232,6 +224,80 @@ pub fn clean_session_preview(raw: &str) -> String {
         return collapse_single_line(&stripped);
     }
     collapse_single_line(s)
+}
+
+/// Canonical session-list preview formatter used by both startup hydration and click-to-load,
+/// guaranteeing consistent formatting and group speaker prefixes before and after clicking.
+pub fn format_message_preview(wxid: &str, last: &Message, contacts: &[Contact]) -> Option<String> {
+    let preview = clean_session_preview(&last.to_text());
+    if preview.is_empty() {
+        return None;
+    }
+    if wxid.ends_with("@chatroom")
+        && !last.is_sender
+        && !matches!(last.msg_type, MessageType::System | MessageType::Pat)
+    {
+        let sender_name = if !last.display_name.is_empty() && last.display_name != last.sender_id {
+            last.display_name.clone()
+        } else if !last.sender_id.is_empty() {
+            contacts
+                .iter()
+                .find(|c| c.wxid == last.sender_id)
+                .map(|c| c.display_name().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| last.display_name.clone())
+        } else {
+            String::new()
+        };
+        if !sender_name.is_empty() {
+            return Some(format!("{sender_name}: {preview}"));
+        }
+    }
+    Some(preview)
+}
+
+/// Format an initial `SessionTable` / `Session` row preview (including group speaker prefix)
+/// while waiting for exact message-table hydration in the background.
+fn format_raw_session_summary(
+    username: &str,
+    display_name: &str,
+    raw_summary: &str,
+    contacts: &[Contact],
+) -> Option<String> {
+    let trimmed = raw_summary.trim();
+    let (prefix_sender, body_raw) = if let Some((prefix, rest)) = trimmed.split_once(":\n")
+        && prefix.len() < 64
+        && !prefix.contains('\n')
+    {
+        (Some(prefix.trim()), rest.trim())
+    } else {
+        (None, trimmed)
+    };
+    let preview = clean_session_preview(body_raw);
+    if preview.is_empty() {
+        return None;
+    }
+    if username.ends_with("@chatroom") {
+        let sender = if !display_name.is_empty() && display_name != username {
+            display_name.to_string()
+        } else if let Some(px) = prefix_sender {
+            contacts
+                .iter()
+                .find(|c| c.wxid == px)
+                .map(|c| c.display_name().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| px.to_string())
+        } else {
+            String::new()
+        };
+        if !sender.is_empty()
+            && !preview.starts_with(&format!("{sender}:"))
+            && !preview.starts_with(&format!("{sender}："))
+        {
+            return Some(format!("{sender}: {preview}"));
+        }
+    }
+    Some(preview)
 }
 
 fn collapse_single_line(s: &str) -> String {
@@ -426,6 +492,10 @@ pub enum BgResult {
             String,
         >,
     ),
+    SessionPreviewsHydrated {
+        summaries: HashMap<String, String>,
+        times: HashMap<String, i64>,
+    },
     MessagesLoaded {
         seq: u64,
         wxid: String,
@@ -465,6 +535,10 @@ pub enum BgResult {
         seq: u64,
         result: Result<StatsPreviewResult, String>,
     },
+    PersonDetailLoaded {
+        seq: u64,
+        result: Result<PersonDetailReport, String>,
+    },
     StatsMembersLoaded {
         wxid: String,
         members: Vec<Contact>,
@@ -473,6 +547,7 @@ pub enum BgResult {
         wxid: String,
         dates: BTreeMap<NaiveDate, usize>,
     },
+    ExportProgress(wx_exporter::ExportProgress),
     ExportFinished(Result<String, String>),
     ImportFinished(Result<(Vec<ImportedArchive>, String), String>),
     OneClickProgress(String),
@@ -626,6 +701,7 @@ pub struct FolioApp {
     pub stats_rank_tab: StatsRankTab,
     pub stats_calendar_year: Option<i32>,
     pub stats_calendar_show_all: bool,
+    pub stats_focus_month: Option<String>,
     pub stats_focus_date: Option<NaiveDate>,
     pub stats_focus_weekday_hour: Option<(usize, usize)>,
     pub stats_monthly_range: MonthlyChartRange,
@@ -666,6 +742,7 @@ pub struct FolioApp {
     pub chat_stats_modal_end_date: String,
     pub chat_stats_modal_type: StatsTypeFilter,
     pub chat_stats_modal_direction: StatsDirectionFilter,
+    pub chat_stats_modal_focus_month: Option<String>,
     pub chat_stats_monthly_range: MonthlyChartRange,
     pub chat_stats_monthly_start: String,
     pub chat_stats_monthly_end: String,
@@ -673,13 +750,25 @@ pub struct FolioApp {
     pub chat_stats_modal_loading: bool,
     pub chat_stats_modal_seq: u64,
 
+    // Person Detail Modal state
+    pub person_detail_open: bool,
+    pub person_detail_opened_this_frame: bool,
+    pub person_detail_loading: bool,
+    pub person_detail_seq: u64,
+    pub person_detail_report: Option<PersonDetailReport>,
+
     // Export & Import archive state
     pub export_format: ExportFormatChoice,
+    pub export_media: wx_exporter::MediaExportOptions,
+    pub export_progress: Option<wx_exporter::ExportProgress>,
+    pub export_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub export_log: String,
     pub imported_archives: Vec<ImportedArchive>,
     pub import_custom_name: String,
     pub import_log: String,
     pub chat_export_open: bool,
+    pub chat_export_filters_open: bool,
+    pub chat_export_media_open: bool,
     pub chat_export_date_preset: ChatDatePreset,
     pub chat_export_start_date: String,
     pub chat_export_end_date: String,
@@ -844,6 +933,7 @@ impl FolioApp {
             stats_monthly_range: MonthlyChartRange::Last12,
             stats_monthly_start: String::new(),
             stats_monthly_end: String::new(),
+            stats_focus_month: None,
             stats_focus_date: None,
             stats_focus_weekday_hour: None,
             stats_history: Vec::new(),
@@ -877,18 +967,29 @@ impl FolioApp {
             chat_stats_modal_end_date: String::new(),
             chat_stats_modal_type: StatsTypeFilter::All,
             chat_stats_modal_direction: StatsDirectionFilter::All,
+            chat_stats_modal_focus_month: None,
             chat_stats_modal_report: None,
             chat_stats_modal_loading: false,
             chat_stats_modal_seq: 0,
             chat_stats_monthly_range: MonthlyChartRange::Last12,
             chat_stats_monthly_start: String::new(),
             chat_stats_monthly_end: String::new(),
+            person_detail_open: false,
+            person_detail_opened_this_frame: false,
+            person_detail_loading: false,
+            person_detail_seq: 0,
+            person_detail_report: None,
             export_format: ExportFormatChoice::Html,
+            export_media: wx_exporter::MediaExportOptions::default(),
+            export_progress: None,
+            export_cancel: None,
             export_log: String::new(),
             imported_archives: Vec::new(),
             import_custom_name: String::new(),
             import_log: String::new(),
             chat_export_open: false,
+            chat_export_filters_open: false,
+            chat_export_media_open: false,
             chat_export_date_preset: ChatDatePreset::All,
             chat_export_start_date: String::new(),
             chat_export_end_date: String::new(),
@@ -964,6 +1065,7 @@ impl FolioApp {
         if paths.is_empty() || self.busy {
             return;
         }
+        let (paths, deduped) = dedup_import_batch(paths);
         let custom_name = if paths.len() == 1 {
             let s = self.import_custom_name.trim().to_string();
             (!s.is_empty()).then_some(s)
@@ -1008,6 +1110,9 @@ impl FolioApp {
                     imported.len(),
                     total_msgs
                 );
+                if deduped > 0 {
+                    msg.push_str(&format!("，已自动去重 {deduped} 个同名低优先级文件"));
+                }
                 if !errors.is_empty() {
                     msg.push_str(&format!("，{} 个文件跳过（{}）", errors.len(), errors[0]));
                 }
@@ -1019,21 +1124,14 @@ impl FolioApp {
 
     pub fn trigger_import_folder(&mut self, dir: PathBuf) {
         let mut paths = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file()
-                    && let Some(ext) = p.extension().and_then(|e| e.to_str())
-                    && (ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("csv"))
-                {
-                    paths.push(p);
-                }
-            }
-        }
+        collect_importable_files_recursive(&dir, &mut paths);
         paths.sort();
         if paths.is_empty() {
             self.last_error = true;
-            self.import_log = format!("目录 {} 中未找到可导入的 .json 或 .csv 会话归档", dir.display());
+            self.import_log = format!(
+                "目录 {}（含子目录）中未找到可导入的 JSON / CSV / XLSX / MD / TXT 会话归档",
+                dir.display()
+            );
             self.status_text = "未找到可导入文件".to_string();
             return;
         }
@@ -1148,9 +1246,13 @@ impl FolioApp {
                                     let prev_ts = times.get(&s.username).copied().unwrap_or(0);
                                     if s.last_timestamp >= prev_ts {
                                         times.insert(s.username.clone(), s.last_timestamp);
-                                        let cleaned = clean_session_preview(&s.summary);
-                                        if !cleaned.is_empty() {
-                                            summaries.insert(s.username, cleaned);
+                                        if let Some(formatted) = format_raw_session_summary(
+                                            &s.username,
+                                            &s.display_name,
+                                            &s.summary,
+                                            &contacts,
+                                        ) {
+                                            summaries.insert(s.username, formatted);
                                         }
                                     }
                                 }
@@ -1167,7 +1269,45 @@ impl FolioApp {
                             (contacts, times, summaries, ver)
                         })
                         .map_err(|e| e.to_string());
+                    let hydrate_contacts = res.as_ref().ok().map(|(c, _, _, _)| c.clone());
                     let _ = tx.send(BgResult::ContactsLoaded(res));
+
+                    // Background hydration: fill missing previews, resolve group speaker names,
+                    // and unify formatting with click-to-load (`format_message_preview`) in 2 waves.
+                    if let Some(contacts) = hydrate_contacts {
+                        let non_service: Vec<&Contact> = contacts
+                            .iter()
+                            .filter(|c| !is_service_or_system(c))
+                            .collect();
+                        let mut wave_summaries = HashMap::new();
+                        let mut wave_times = HashMap::new();
+                        for (idx, c) in non_service.iter().enumerate() {
+                            if let Ok((msgs, _)) = arc_db.get_latest_messages(&c.wxid, 1)
+                                && let Some(last) = msgs.last()
+                            {
+                                if last.timestamp > 0 {
+                                    wave_times.insert(c.wxid.clone(), last.timestamp);
+                                }
+                                if let Some(formatted) =
+                                    format_message_preview(&c.wxid, last, &contacts)
+                                {
+                                    wave_summaries.insert(c.wxid.clone(), formatted);
+                                }
+                            }
+                            if idx == 59 && (!wave_summaries.is_empty() || !wave_times.is_empty()) {
+                                let _ = tx.send(BgResult::SessionPreviewsHydrated {
+                                    summaries: std::mem::take(&mut wave_summaries),
+                                    times: std::mem::take(&mut wave_times),
+                                });
+                            }
+                        }
+                        if !wave_summaries.is_empty() || !wave_times.is_empty() {
+                            let _ = tx.send(BgResult::SessionPreviewsHydrated {
+                                summaries: wave_summaries,
+                                times: wave_times,
+                            });
+                        }
+                    }
                 });
             }
             Err(e) => {
@@ -1539,6 +1679,7 @@ impl FolioApp {
             chat_filter: self.stats_preview_chat_filter.clone(),
             member_filter: self.stats_preview_member_filter.clone(),
             include_services: self.stats_include_services,
+            my_wxid: self.config.my_wxid.clone(),
             focus_date: self.stats_preview_focus_date,
             focus_weekday_hour: self.stats_preview_focus_weekday_hour,
             limit: 500,
@@ -1549,6 +1690,48 @@ impl FolioApp {
             let result = query_stats_preview_messages(db.as_ref(), &contacts, &query)
                 .map_err(|e| e.to_string());
             let _ = tx.send(BgResult::StatsPreviewLoaded { seq, result });
+        });
+    }
+
+    pub fn open_person_detail(
+        &mut self,
+        wxid: String,
+        fallback_name: String,
+        is_me: bool,
+        scope_chat: Option<(String, String)>,
+    ) {
+        let Some(db) = self.db.clone() else {
+            return;
+        };
+        self.person_detail_open = true;
+        self.person_detail_opened_this_frame = true;
+        self.person_detail_loading = true;
+        self.person_detail_report = None;
+        self.person_detail_seq = self.person_detail_seq.wrapping_add(1);
+        let seq = self.person_detail_seq;
+
+        let my_nickname = self
+            .contacts
+            .iter()
+            .find(|c| !self.config.my_wxid.is_empty() && c.wxid == self.config.my_wxid)
+            .map(|c| c.display_name().to_string())
+            .unwrap_or_default();
+
+        let query = PersonDetailQuery {
+            wxid,
+            fallback_name,
+            is_me,
+            scope_chat,
+            include_services: self.stats_include_services,
+            my_wxid: self.config.my_wxid.clone(),
+            my_nickname,
+        };
+        let contacts = self.contacts.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = compute_person_detail(db.as_ref(), &contacts, &query)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgResult::PersonDetailLoaded { seq, result });
         });
     }
 
@@ -1759,6 +1942,7 @@ impl FolioApp {
             self.chat_stats_modal_end_date.clear();
             self.chat_stats_modal_type = StatsTypeFilter::All;
             self.chat_stats_modal_direction = StatsDirectionFilter::All;
+            self.chat_stats_modal_focus_month = None;
             self.chat_stats_modal_report = None;
         } else {
             self.chat_stats_modal_name = name;
@@ -1798,6 +1982,7 @@ impl FolioApp {
             include_services: true,
             my_wxid: self.config.my_wxid.clone(),
             my_nickname: my_nick,
+            focus_month: self.chat_stats_modal_focus_month.clone(),
             focus_date: None,
             focus_weekday_hour: None,
         };
@@ -1844,6 +2029,7 @@ impl FolioApp {
             include_services: self.stats_include_services,
             my_wxid: self.config.my_wxid.clone(),
             my_nickname: my_nick,
+            focus_month: self.stats_focus_month.clone(),
             focus_date: self.stats_focus_date,
             focus_weekday_hour: self.stats_focus_weekday_hour,
         };
@@ -1881,8 +2067,38 @@ impl FolioApp {
 
     pub fn poll_background(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
-            self.busy = false;
+            if !matches!(
+                msg,
+                BgResult::ExportProgress(_) | BgResult::SessionPreviewsHydrated { .. }
+            ) {
+                self.busy = false;
+            }
             match msg {
+                BgResult::SessionPreviewsHydrated { summaries, times } => {
+                    for (wxid, preview) in summaries {
+                        self.session_summaries.insert(wxid, preview);
+                    }
+                    let mut times_updated = false;
+                    for (wxid, ts) in times {
+                        let prev = self.session_times.get(&wxid).copied().unwrap_or(0);
+                        if ts > prev {
+                            self.session_times.insert(wxid, ts);
+                            times_updated = true;
+                        }
+                    }
+                    if times_updated {
+                        let times_ref = &self.session_times;
+                        self.contacts.sort_by(|a, b| {
+                            let ta = times_ref.get(&a.wxid).copied().unwrap_or(0);
+                            let tb = times_ref.get(&b.wxid).copied().unwrap_or(0);
+                            tb.cmp(&ta).then_with(|| {
+                                a.display_name()
+                                    .to_lowercase()
+                                    .cmp(&b.display_name().to_lowercase())
+                            })
+                        });
+                    }
+                }
                 BgResult::ContactsLoaded(Ok((list, times, summaries, ver))) => {
                     self.db_version = Some(ver);
                     self.last_error = false;
@@ -1954,39 +2170,11 @@ impl FolioApp {
                             self.loaded_wxid = Some(wxid.clone());
                             self.messages_total = total;
                             self.viewing_historical_slice = false;
-                            if let Some(last) = list.last() {
-                                let preview = clean_session_preview(&last.to_text());
-                                if !preview.is_empty() {
-                                    let formatted = if wxid.ends_with("@chatroom")
-                                        && !last.is_sender
-                                        && !matches!(
-                                            last.msg_type,
-                                            MessageType::System | MessageType::Pat
-                                        ) {
-                                        let sender_name = if !last.display_name.is_empty()
-                                            && last.display_name != last.sender_id
-                                        {
-                                            last.display_name.clone()
-                                        } else if !last.sender_id.is_empty() {
-                                            self.contacts
-                                                .iter()
-                                                .find(|c| c.wxid == last.sender_id)
-                                                .map(|c| c.display_name().to_string())
-                                                .filter(|s| !s.is_empty())
-                                                .unwrap_or_else(|| last.display_name.clone())
-                                        } else {
-                                            String::new()
-                                        };
-                                        if !sender_name.is_empty() {
-                                            format!("{sender_name}: {preview}")
-                                        } else {
-                                            preview
-                                        }
-                                    } else {
-                                        preview
-                                    };
-                                    self.session_summaries.insert(wxid.clone(), formatted);
-                                }
+                            if let Some(last) = list.last()
+                                && let Some(formatted) =
+                                    format_message_preview(&wxid, last, &self.contacts)
+                            {
+                                self.session_summaries.insert(wxid.clone(), formatted);
                             }
                             self.status_text = format!("共 {total} 条");
                             self.messages = list;
@@ -2116,6 +2304,21 @@ impl FolioApp {
                         }
                     }
                 }
+                BgResult::PersonDetailLoaded { seq, result } => {
+                    if seq == self.person_detail_seq {
+                        self.person_detail_loading = false;
+                        match result {
+                            Ok(r) => {
+                                self.last_error = false;
+                                self.person_detail_report = Some(r);
+                            }
+                            Err(e) => {
+                                self.last_error = true;
+                                self.status_text = format!("个人详情加载失败: {e}");
+                            }
+                        }
+                    }
+                }
                 BgResult::StatsMembersLoaded { wxid, members } => {
                     if matches!(&self.stats_scope, StatsScope::Conversation { wxid: cur, .. } if cur == &wxid)
                     {
@@ -2132,13 +2335,22 @@ impl FolioApp {
                         self.chat_active_dates = dates;
                     }
                 }
+                BgResult::ExportProgress(prog) => {
+                    self.busy = true;
+                    self.status_text = prog.stage.clone();
+                    self.export_progress = Some(prog);
+                }
                 BgResult::ExportFinished(Ok(msg)) => {
                     self.last_error = false;
+                    self.export_progress = None;
+                    self.export_cancel = None;
                     self.export_log = msg;
                     self.status_text = "导出完成".to_string();
                 }
                 BgResult::ExportFinished(Err(e)) => {
                     self.last_error = true;
+                    self.export_progress = None;
+                    self.export_cancel = None;
                     self.export_log = format!("导出失败: {e}");
                     self.status_text = "导出失败".to_string();
                 }
@@ -2293,48 +2505,136 @@ fn load_imported_archives_from_disk() -> Vec<ImportedArchive> {
     out
 }
 
+fn import_format_priority(path: &Path) -> Option<u8> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "json" => Some(5),
+        "csv" => Some(4),
+        "xlsx" => Some(3),
+        "md" => Some(2),
+        "txt" => Some(1),
+        _ => None,
+    }
+}
+
+fn collect_importable_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            if name.starts_with('.') || name.ends_with("_media") {
+                continue;
+            }
+            collect_importable_files_recursive(&p, out);
+        } else if p.is_file() && import_format_priority(&p).is_some() {
+            out.push(p);
+        }
+    }
+}
+
+/// Deduplicate same-session multi-format files in one import batch by lossless fidelity:
+/// `JSON > CSV > XLSX > MD > TXT`.
+fn dedup_import_batch(paths: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
+    let mut best: HashMap<String, (u8, usize, PathBuf)> = HashMap::new();
+    let mut deduped = 0usize;
+    for (idx, p) in paths.into_iter().enumerate() {
+        let prio = import_format_priority(&p).unwrap_or(0);
+        let raw_stem = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .trim();
+        let norm_stem = raw_stem
+            .strip_suffix("_ai")
+            .unwrap_or(raw_stem)
+            .to_lowercase();
+        let key = if norm_stem.is_empty() {
+            p.display().to_string().to_lowercase()
+        } else {
+            norm_stem
+        };
+        match best.get(&key) {
+            Some((existing_prio, _, _)) => {
+                deduped += 1;
+                if prio > *existing_prio {
+                    best.insert(key, (prio, idx, p));
+                }
+            }
+            None => {
+                best.insert(key, (prio, idx, p));
+            }
+        }
+    }
+    let mut kept: Vec<(usize, PathBuf)> = best.into_values().map(|(_, i, p)| (i, p)).collect();
+    kept.sort_by_key(|(i, _)| *i);
+    (kept.into_iter().map(|(_, p)| p).collect(), deduped)
+}
+
 fn import_single_archive_file(
     src_path: &Path,
     imports_dir: &Path,
     custom_name: Option<&str>,
     seq_idx: usize,
 ) -> Result<ImportedArchive, String> {
-    let raw = std::fs::read_to_string(src_path).map_err(|e| format!("读取失败: {e}"))?;
-    let text = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
     let ext = src_path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let default_name = src_path
+    let raw_stem = src_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("导入会话")
-        .trim()
+        .trim();
+    let default_name = raw_stem
+        .strip_suffix("_ai")
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_stem)
         .to_string();
 
-    let (source_format, mut name, mut messages) = if ext == "json" {
-        if let Ok(msgs) = serde_json::from_str::<Vec<Message>>(text) {
-            ("JSON".to_string(), default_name, msgs)
-        } else if let Ok(val) = serde_json::from_str::<serde_json::Value>(text)
-            && let Some(msgs_val) = val.get("messages")
-            && let Ok(msgs) = serde_json::from_value::<Vec<Message>>(msgs_val.clone())
-        {
-            let embedded_name = val
-                .get("name")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or(default_name);
-            ("JSON".to_string(), embedded_name, msgs)
-        } else {
-            return Err("JSON 格式不支持（仅支持 Folio/MemoTrace 导出的原始消息 JSON）".to_string());
-        }
-    } else if ext == "csv" {
-        let msgs = parse_csv_messages(text)?;
-        ("CSV".to_string(), default_name, msgs)
+    let (source_format, mut name, mut messages) = if ext == "xlsx" {
+        let msgs = parse_xlsx_messages(src_path)?;
+        ("XLSX".to_string(), default_name, msgs)
     } else {
-        return Err("仅支持 .json 或 .csv 会话归档".to_string());
+        let raw = std::fs::read_to_string(src_path).map_err(|e| format!("读取失败: {e}"))?;
+        let text = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
+        if ext == "json" {
+            if let Ok(msgs) = serde_json::from_str::<Vec<Message>>(text) {
+                ("JSON".to_string(), default_name, msgs)
+            } else if let Ok(val) = serde_json::from_str::<serde_json::Value>(text)
+                && let Some(msgs_val) = val.get("messages")
+                && let Ok(msgs) = serde_json::from_value::<Vec<Message>>(msgs_val.clone())
+            {
+                let embedded_name = val
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or(default_name);
+                ("JSON".to_string(), embedded_name, msgs)
+            } else {
+                return Err(
+                    "JSON 格式不支持（仅支持 Folio/MemoTrace 导出的原始消息 JSON）".to_string(),
+                );
+            }
+        } else if ext == "csv" {
+            let msgs = parse_csv_messages(text)?;
+            ("CSV".to_string(), default_name, msgs)
+        } else if ext == "md" {
+            let (md_name, msgs) = parse_markdown_messages(text)?;
+            ("MD".to_string(), md_name.unwrap_or(default_name), msgs)
+        } else if ext == "txt" {
+            let msgs = parse_txt_messages(text)?;
+            ("TXT".to_string(), default_name, msgs)
+        } else {
+            return Err("仅支持 .json / .csv / .xlsx / .md / .txt 会话归档".to_string());
+        }
     };
 
     if let Some(ov) = custom_name
@@ -2351,8 +2651,45 @@ fn import_single_archive_file(
     let imported_at = now.format("%Y-%m-%d %H:%M").to_string();
     let ts_ms = now.timestamp_millis();
     let wxid = format!("imported::{ts_ms}_{seq_idx}");
+    let src_parent = src_path.parent();
+    let resolve_rel = |p: &mut String| {
+        if !p.is_empty()
+            && !p.starts_with("http://")
+            && !p.starts_with("https://")
+            && !Path::new(p.as_str()).is_absolute()
+            && let Some(dir) = src_parent
+        {
+            let cand = dir.join(p.as_str());
+            if cand.exists() {
+                *p = cand.display().to_string();
+            }
+        }
+    };
     for m in &mut messages {
         m.talker_id = wxid.clone();
+        match &mut m.payload {
+            wx_core::MessagePayload::Image {
+                path, thumb_path, ..
+            } => {
+                resolve_rel(path);
+                resolve_rel(thumb_path);
+            }
+            wx_core::MessagePayload::Video {
+                path, thumb_path, ..
+            } => {
+                resolve_rel(path);
+                resolve_rel(thumb_path);
+            }
+            wx_core::MessagePayload::Audio { path, .. }
+            | wx_core::MessagePayload::File { path, .. } => {
+                resolve_rel(path);
+            }
+            wx_core::MessagePayload::Emoji { url, thumb_url, .. } => {
+                resolve_rel(url);
+                resolve_rel(thumb_url);
+            }
+            _ => {}
+        }
     }
 
     let safe_stem: String = name
@@ -2449,8 +2786,12 @@ fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
 
 fn parse_csv_messages(text: &str) -> Result<Vec<Message>, String> {
     let rows = parse_csv_rows(text);
+    parse_tabular_rows(&rows, "CSV")
+}
+
+fn parse_tabular_rows(rows: &[Vec<String>], fmt_label: &str) -> Result<Vec<Message>, String> {
     if rows.len() < 2 {
-        return Err("CSV 缺少数据行".to_string());
+        return Err(format!("{fmt_label} 缺少数据行"));
     }
     let header = &rows[0];
     let col_idx = |names: &[&str]| -> Option<usize> {
@@ -2468,7 +2809,7 @@ fn parse_csv_messages(text: &str) -> Result<Vec<Message>, String> {
     let idx_name = col_idx(&["display_name", "displayname", "nickname", "发送者昵称", "昵称"]);
     let idx_payload = col_idx(&["payload_json", "payload", "结构化数据"]);
     let idx_content = col_idx(&["content", "内容"]).ok_or_else(|| {
-        "CSV 缺少 content / 内容列（请使用 Folio/MemoTrace 导出的 CSV）".to_string()
+        format!("{fmt_label} 缺少 content / 内容列（请使用 Folio/MemoTrace 导出的 {fmt_label}）")
     })?;
 
     let mut msgs = Vec::with_capacity(rows.len() - 1);
@@ -2478,20 +2819,18 @@ fn parse_csv_messages(text: &str) -> Result<Vec<Message>, String> {
                 .map(|s| s.as_str())
                 .unwrap_or("")
         };
-        let local_id = get(idx_id).trim().parse::<i64>().unwrap_or((i + 1) as i64);
+        let parse_int = |s: &str| -> Option<i64> {
+            let t = s.trim();
+            t.parse::<i64>()
+                .ok()
+                .or_else(|| t.parse::<f64>().ok().map(|f| f.round() as i64))
+        };
+        let local_id = parse_int(get(idx_id)).unwrap_or((i + 1) as i64);
         let is_sender_str = get(idx_sender_flag).trim().to_ascii_lowercase();
         let is_sender = matches!(is_sender_str.as_str(), "1" | "true" | "发送" | "是");
         let str_time = get(idx_str_time).trim().to_string();
-        let timestamp = get(idx_ts)
-            .trim()
-            .parse::<i64>()
-            .ok()
-            .or_else(|| {
-                chrono::NaiveDateTime::parse_from_str(&str_time, "%Y-%m-%d %H:%M:%S")
-                    .ok()
-                    .and_then(|dt| Local.from_local_datetime(&dt).earliest())
-                    .map(|d| d.timestamp())
-            })
+        let timestamp = parse_int(get(idx_ts))
+            .or_else(|| parse_datetime_ts(&str_time))
             .unwrap_or(0);
         let formatted_time = if !str_time.is_empty() {
             str_time
@@ -2531,4 +2870,536 @@ fn parse_csv_messages(text: &str) -> Result<Vec<Message>, String> {
         });
     }
     Ok(msgs)
+}
+
+fn parse_datetime_ts(s: &str) -> Option<i64> {
+    let t = s.trim();
+    for fmt in ["%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M"] {
+        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(t, fmt)
+            && let Some(loc) = Local.from_local_datetime(&dt).earliest()
+        {
+            return Some(loc.timestamp());
+        }
+    }
+    None
+}
+
+fn xlsx_col_index(cell_ref: &str) -> Option<usize> {
+    let mut col = 0usize;
+    let mut has_letter = false;
+    for b in cell_ref.bytes() {
+        if b.is_ascii_alphabetic() {
+            has_letter = true;
+            col = col * 26 + ((b.to_ascii_uppercase() - b'A') as usize + 1);
+        } else {
+            break;
+        }
+    }
+    has_letter.then(|| col - 1)
+}
+
+fn push_xml_general_ref(dst: &mut String, raw: &str) {
+    match raw {
+        "lt" => dst.push('<'),
+        "gt" => dst.push('>'),
+        "amp" => dst.push('&'),
+        "quot" => dst.push('"'),
+        "apos" => dst.push('\''),
+        other => {
+            if let Some(hex_s) = other.strip_prefix("#x")
+                && let Ok(code) = u32::from_str_radix(hex_s, 16)
+                && let Some(ch) = char::from_u32(code)
+            {
+                dst.push(ch);
+            } else if let Some(dec_s) = other.strip_prefix('#')
+                && let Ok(code) = dec_s.parse::<u32>()
+                && let Some(ch) = char::from_u32(code)
+            {
+                dst.push(ch);
+            }
+        }
+    }
+}
+
+fn parse_xlsx_shared_strings(xml: &str) -> Vec<String> {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+
+    let mut reader = Reader::from_str(xml);
+    let mut out = Vec::new();
+    let mut in_si = false;
+    let mut in_t = false;
+    let mut current = String::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.name().as_ref() {
+                "si" => {
+                    in_si = true;
+                    current.clear();
+                }
+                "t" if in_si => in_t = true,
+                _ => {}
+            },
+            Ok(Event::Text(e)) if in_si && in_t => {
+                current.push_str(&e.into_inner());
+            }
+            Ok(Event::GeneralRef(e)) if in_si && in_t => {
+                push_xml_general_ref(&mut current, &e.into_inner());
+            }
+            Ok(Event::CData(e)) if in_si && in_t => {
+                current.push_str(&e.into_inner());
+            }
+            Ok(Event::End(ref e)) => match e.name().as_ref() {
+                "t" => in_t = false,
+                "si" => {
+                    in_si = false;
+                    in_t = false;
+                    out.push(std::mem::take(&mut current));
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    out
+}
+
+fn parse_xlsx_sheet_rows(xml: &str, shared_strings: &[String]) -> Vec<Vec<String>> {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+
+    let mut reader = Reader::from_str(xml);
+    let mut rows = Vec::new();
+    let mut cur_row: Vec<String> = Vec::new();
+    let mut in_row = false;
+    let mut in_cell = false;
+    let mut in_val = false;
+    let mut in_inline_t = false;
+    let mut cell_type = String::new();
+    let mut cell_col: Option<usize> = None;
+    let mut cell_buf = String::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.name().as_ref() {
+                "row" => {
+                    in_row = true;
+                    cur_row.clear();
+                }
+                "c" if in_row => {
+                    in_cell = true;
+                    cell_type.clear();
+                    cell_col = None;
+                    cell_buf.clear();
+                    for attr in e.attributes().flatten() {
+                        match attr.key.as_ref() {
+                            "t" => {
+                                cell_type = attr.value.into_owned();
+                            }
+                            "r" => {
+                                cell_col = xlsx_col_index(&attr.value);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                "v" if in_cell => in_val = true,
+                "t" if in_cell => in_inline_t = true,
+                _ => {}
+            },
+            Ok(Event::Text(e)) if in_cell && (in_val || in_inline_t) => {
+                cell_buf.push_str(&e.into_inner());
+            }
+            Ok(Event::GeneralRef(e)) if in_cell && (in_val || in_inline_t) => {
+                push_xml_general_ref(&mut cell_buf, &e.into_inner());
+            }
+            Ok(Event::CData(e)) if in_cell && (in_val || in_inline_t) => {
+                cell_buf.push_str(&e.into_inner());
+            }
+            Ok(Event::End(ref e)) => match e.name().as_ref() {
+                "v" => in_val = false,
+                "t" => in_inline_t = false,
+                "c" if in_cell => {
+                    in_cell = false;
+                    in_val = false;
+                    in_inline_t = false;
+                    let resolved = if cell_type == "s" {
+                        cell_buf
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|i| shared_strings.get(i))
+                            .cloned()
+                            .unwrap_or_default()
+                    } else {
+                        std::mem::take(&mut cell_buf)
+                    };
+                    if let Some(col) = cell_col {
+                        if cur_row.len() <= col {
+                            cur_row.resize(col + 1, String::new());
+                        }
+                        cur_row[col] = resolved;
+                    } else {
+                        cur_row.push(resolved);
+                    }
+                }
+                "row" if in_row => {
+                    in_row = false;
+                    if !cur_row.iter().all(|s| s.is_empty()) {
+                        rows.push(std::mem::take(&mut cur_row));
+                    } else {
+                        cur_row.clear();
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    rows
+}
+
+fn parse_xlsx_messages(src_path: &Path) -> Result<Vec<Message>, String> {
+    use std::io::Read as _;
+
+    let file = std::fs::File::open(src_path).map_err(|e| format!("打开 XLSX 失败: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("XLSX 压缩包格式无效: {e}"))?;
+
+    let shared_strings = if let Ok(mut ss) = archive.by_name("xl/sharedStrings.xml") {
+        let mut xml = String::new();
+        let _ = ss.read_to_string(&mut xml);
+        parse_xlsx_shared_strings(&xml)
+    } else {
+        Vec::new()
+    };
+
+    let sheet_xml = {
+        let mut sheet_file = archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .map_err(|_| "XLSX 中未找到工作表 sheet1.xml".to_string())?;
+        let mut xml = String::new();
+        sheet_file
+            .read_to_string(&mut xml)
+            .map_err(|e| format!("读取 XLSX 工作表失败: {e}"))?;
+        xml
+    };
+
+    let rows = parse_xlsx_sheet_rows(&sheet_xml, &shared_strings);
+    parse_tabular_rows(&rows, "XLSX")
+}
+
+fn build_plain_message(
+    idx: usize,
+    str_time: String,
+    display_name: String,
+    body: String,
+) -> Message {
+    let timestamp = parse_datetime_ts(&str_time).unwrap_or(0);
+    let is_sender = display_name == "我";
+    let trimmed = body.trim();
+    let (msg_type, payload) = parse_markdown_or_text_payload(trimmed, &body);
+    let local_id = (idx + 1) as i64;
+    Message {
+        local_id,
+        server_id: local_id,
+        sort_seq: timestamp * 1000 + (idx as i64 % 1000),
+        timestamp,
+        str_time,
+        msg_type,
+        talker_id: String::new(),
+        is_sender,
+        sender_id: String::new(),
+        display_name,
+        avatar_src: String::new(),
+        status: 0,
+        payload,
+        xml_content: String::new(),
+    }
+}
+
+fn parse_markdown_or_text_payload(
+    trimmed: &str,
+    full_body: &str,
+) -> (MessageType, wx_core::MessagePayload) {
+    // Markdown image / emoji link: `![alt](target)`
+    if let Some(rest) = trimmed.strip_prefix("![")
+        && let Some((alt, after_alt)) = rest.split_once("](")
+        && let Some(target) = after_alt.strip_suffix(')')
+        && !target.is_empty()
+    {
+        let decoded = target.replace("%20", " ");
+        if alt == "图片" {
+            return (
+                MessageType::Image,
+                wx_core::MessagePayload::Image {
+                    path: decoded,
+                    thumb_path: String::new(),
+                    md5: String::new(),
+                },
+            );
+        }
+        return (
+            MessageType::Emoji,
+            wx_core::MessagePayload::Emoji {
+                url: decoded,
+                thumb_url: String::new(),
+                md5: String::new(),
+                description: if alt == "表情" {
+                    String::new()
+                } else {
+                    alt.to_string()
+                },
+            },
+        );
+    }
+    // Markdown video link: `[视频](target)`
+    if let Some(rest) = trimmed.strip_prefix("[视频](")
+        && let Some(target) = rest.strip_suffix(')')
+        && !target.is_empty()
+    {
+        return (
+            MessageType::Video,
+            wx_core::MessagePayload::Video {
+                path: target.replace("%20", " "),
+                thumb_path: String::new(),
+                duration: 0,
+                raw_md5: String::new(),
+            },
+        );
+    }
+    // Markdown audio link: `[语音](target)` or `[语音](target) transcript`
+    if let Some(rest) = trimmed.strip_prefix("[语音](")
+        && let Some((target, tail)) = rest.split_once(')')
+        && !target.is_empty()
+    {
+        return (
+            MessageType::Audio,
+            wx_core::MessagePayload::Audio {
+                path: target.replace("%20", " "),
+                duration: 0,
+                audio_text: tail.trim().to_string(),
+            },
+        );
+    }
+    // Markdown file link: `[文件: name](target)`
+    if let Some(rest) = trimmed.strip_prefix("[文件:")
+        && let Some((fname, after_name)) = rest.split_once("](")
+        && let Some(target) = after_name.strip_suffix(')')
+        && !target.is_empty()
+    {
+        return (
+            MessageType::File,
+            wx_core::MessagePayload::File {
+                path: target.replace("%20", " "),
+                file_name: fname.trim().to_string(),
+                file_size: 0,
+                file_type: String::new(),
+                md5: String::new(),
+            },
+        );
+    }
+    (
+        MessageType::Text,
+        wx_core::MessagePayload::Text {
+            content: full_body.trim_end().to_string(),
+        },
+    )
+}
+
+fn parse_markdown_messages(text: &str) -> Result<(Option<String>, Vec<Message>), String> {
+    let mut title: Option<String> = None;
+    let mut msgs = Vec::new();
+    let mut cur_header: Option<(String, String)> = None; // (display_name, str_time)
+    let mut cur_body: Vec<String> = Vec::new();
+
+    let flush = |cur_header: &mut Option<(String, String)>,
+                 cur_body: &mut Vec<String>,
+                 msgs: &mut Vec<Message>| {
+        if let Some((name, ts)) = cur_header.take() {
+            let body = cur_body.join("\n").trim().to_string();
+            cur_body.clear();
+            if !body.is_empty() {
+                msgs.push(build_plain_message(msgs.len(), ts, name, body));
+            }
+        }
+    };
+
+    for line in text.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if title.is_none()
+            && let Some(h1) = trimmed.strip_prefix("# ")
+        {
+            let cleaned = h1.trim().strip_suffix("聊天记录").unwrap_or(h1.trim()).trim();
+            if !cleaned.is_empty() {
+                title = Some(cleaned.to_string());
+            }
+            continue;
+        }
+        // Folio Markdown message header: `- **昵称** \`YYYY-MM-DD HH:MM:SS\``
+        let maybe_item = trimmed
+            .strip_prefix("- **")
+            .or_else(|| trimmed.strip_prefix("* **"));
+        if let Some(rest) = maybe_item
+            && let Some((name, after_name)) = rest.split_once("**")
+        {
+            let ts_part = after_name.trim();
+            if let Some(ts_inner) = ts_part.strip_prefix('`').and_then(|s| s.strip_suffix('`'))
+                && parse_datetime_ts(ts_inner).is_some()
+            {
+                flush(&mut cur_header, &mut cur_body, &mut msgs);
+                cur_header = Some((name.trim().to_string(), ts_inner.trim().to_string()));
+                continue;
+            }
+        }
+        if trimmed.starts_with("## ") || trimmed.starts_with("### ") || trimmed.starts_with("#### ")
+        {
+            flush(&mut cur_header, &mut cur_body, &mut msgs);
+            continue;
+        }
+        if cur_header.is_some() {
+            if let Some(indented) = trimmed.strip_prefix("  ") {
+                cur_body.push(indented.to_string());
+            } else if !trimmed.trim().is_empty() {
+                cur_body.push(trimmed.to_string());
+            } else if !cur_body.is_empty() {
+                cur_body.push(String::new());
+            }
+        }
+    }
+    flush(&mut cur_header, &mut cur_body, &mut msgs);
+
+    if msgs.is_empty() {
+        return Err("Markdown 中未识别到 Folio 导出的消息条目".to_string());
+    }
+    Ok((title, msgs))
+}
+
+fn parse_txt_header_line(line: &str) -> Option<(String, String, Option<String>)> {
+    let s = line.trim();
+    // Format A (AI TXT): `[YYYY-MM-DD HH:MM:SS] 昵称: 内容`
+    if let Some(rest) = s.strip_prefix('[')
+        && let Some((ts_str, after)) = rest.split_once(']')
+        && parse_datetime_ts(ts_str).is_some()
+    {
+        let after = after.trim();
+        if let Some((name, content)) = after
+            .split_once(": ")
+            .or_else(|| after.split_once("："))
+            .or_else(|| after.split_once(':'))
+        {
+            return Some((
+                ts_str.trim().to_string(),
+                name.trim().to_string(),
+                Some(content.trim().to_string()),
+            ));
+        }
+        return Some((ts_str.trim().to_string(), after.to_string(), None));
+    }
+
+    // Format B (Standard TXT): `YYYY-MM-DD HH:MM:SS 昵称` or `YYYY-MM-DD HH:MM:SS 昵称: 内容`
+    if s.len() >= 19 && s.is_char_boundary(19) {
+        let head = &s[..19];
+        if parse_datetime_ts(head).is_some() {
+            let tail = s[19..].trim();
+            if tail.is_empty() {
+                return Some((head.to_string(), String::new(), None));
+            }
+            if let Some((name, content)) = tail.split_once(": ") {
+                return Some((
+                    head.to_string(),
+                    name.trim().to_string(),
+                    Some(content.trim().to_string()),
+                ));
+            }
+            return Some((head.to_string(), tail.to_string(), None));
+        }
+    }
+    None
+}
+
+fn parse_txt_messages(text: &str) -> Result<Vec<Message>, String> {
+    let mut msgs = Vec::new();
+    let mut cur_header: Option<(String, String)> = None; // (str_time, display_name)
+    let mut cur_body: Vec<String> = Vec::new();
+
+    let flush = |cur_header: &mut Option<(String, String)>,
+                 cur_body: &mut Vec<String>,
+                 msgs: &mut Vec<Message>| {
+        if let Some((ts, name)) = cur_header.take() {
+            let body = cur_body.join("\n").trim().to_string();
+            cur_body.clear();
+            if !body.is_empty() {
+                msgs.push(build_plain_message(msgs.len(), ts, name, body));
+            }
+        }
+    };
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if let Some((ts, name, inline_body)) = parse_txt_header_line(line) {
+            flush(&mut cur_header, &mut cur_body, &mut msgs);
+            cur_header = Some((ts, name));
+            if let Some(content) = inline_body
+                && !content.is_empty()
+            {
+                cur_body.push(content);
+            }
+        } else if cur_header.is_some() {
+            if !line.trim().is_empty() {
+                cur_body.push(line.to_string());
+            } else if !cur_body.is_empty() {
+                // Blank line ends standard TXT block
+                flush(&mut cur_header, &mut cur_body, &mut msgs);
+            }
+        }
+    }
+    flush(&mut cur_header, &mut cur_body, &mut msgs);
+
+    if msgs.is_empty() {
+        return Err("TXT 中未识别到带时间戳的聊天记录".to_string());
+    }
+    Ok(msgs)
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    #[test]
+    fn dedup_prefers_higher_fidelity_format() {
+        let paths = vec![
+            PathBuf::from("dir/Alice.txt"),
+            PathBuf::from("dir/Alice.csv"),
+            PathBuf::from("dir/Alice.json"),
+            PathBuf::from("dir/Bob.md"),
+            PathBuf::from("dir/Bob.xlsx"),
+        ];
+        let (kept, deduped) = dedup_import_batch(paths);
+        assert_eq!(deduped, 3);
+        assert_eq!(kept.len(), 2);
+        assert!(kept.iter().any(|p| p.ends_with("Alice.json")));
+        assert!(kept.iter().any(|p| p.ends_with("Bob.xlsx")));
+    }
+
+    #[test]
+    fn parses_markdown_and_txt_exports() {
+        let md = "# Alice 聊天记录\n\n## 2026年\n\n### 12月\n\n#### 2026-12-16\n\n- **Alice** `2026-12-16 10:00:00`\n\n  你好世界\n\n- **我** `2026-12-16 10:01:00`\n\n  ![图片](Alice_media/img_1.png)\n";
+        let (title, md_msgs) = parse_markdown_messages(md).unwrap();
+        assert_eq!(title.as_deref(), Some("Alice"));
+        assert_eq!(md_msgs.len(), 2);
+        assert_eq!(md_msgs[0].to_text(), "你好世界");
+        assert!(md_msgs[1].is_sender);
+        assert_eq!(md_msgs[1].msg_type, MessageType::Image);
+
+        let txt = "2026-12-16 10:00:00 Alice\n第一行\n第二行\n\n[2026-12-16 10:05:00] 我: 收到！\n";
+        let txt_msgs = parse_txt_messages(txt).unwrap();
+        assert_eq!(txt_msgs.len(), 2);
+        assert_eq!(txt_msgs[0].to_text(), "第一行\n第二行");
+        assert!(txt_msgs[1].is_sender);
+        assert_eq!(txt_msgs[1].to_text(), "收到！");
+    }
 }

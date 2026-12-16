@@ -33,6 +33,8 @@ impl FolioApp {
         let mut need_requery = false;
         let mut jump_to_chat_stats: Option<(String, String)> = None;
         let mut open_preview: Option<(StatsPreviewTarget, StatsTypeFilter)> = None;
+        let mut open_person_detail_req: Option<(String, String, bool, Option<(String, String)>)> =
+            None;
         let mut back_to_chat = false;
         let mut reset_filters = false;
         let mut want_pop_history = false;
@@ -701,9 +703,20 @@ impl FolioApp {
                                 |app: &mut FolioApp,
                                  ui: &mut egui::Ui,
                                  w: f32,
+                                 target_card_h: Option<f32>,
                                  jump_stats: &mut Option<(String, String)>,
-                                 open_prev: &mut Option<(StatsPreviewTarget, StatsTypeFilter)>| {
+                                 open_prev: &mut Option<(StatsPreviewTarget, StatsTypeFilter)>,
+                                 open_detail: &mut Option<(
+                                     String,
+                                     String,
+                                     bool,
+                                     Option<(String, String)>,
+                                 )>| {
+                                    let card_top = ui.cursor().top();
                                     fixed_card(ui, w, |ui| {
+                                        if let Some(th) = target_card_h {
+                                            ui.set_min_height((th - 40.0).max(0.0));
+                                        }
                                         let inner_w = (w - 40.0).max(200.0);
                                         if is_global_report {
                                             ui.horizontal_wrapped(|ui| {
@@ -785,10 +798,16 @@ impl FolioApp {
                                                     .map(|c| c.total)
                                                     .unwrap_or(1)
                                                     .max(1);
+                                                let chat_scroll_h = target_card_h
+                                                    .map(|th| {
+                                                        (card_top + th - 20.0 - ui.cursor().top())
+                                                            .max(220.0)
+                                                    })
+                                                    .unwrap_or(520.0);
                                                 ScrollArea::vertical()
                                                     .id_salt("stats_top_chats_scroll")
-                                                    .min_scrolled_height(520.0)
-                                                    .max_height(520.0)
+                                                    .min_scrolled_height(chat_scroll_h)
+                                                    .max_height(chat_scroll_h)
                                                     .auto_shrink([false, false])
                                                     .show(ui, |ui| {
                                                         let list_w = (inner_w - 8.0).max(180.0);
@@ -1068,10 +1087,16 @@ impl FolioApp {
                                                         .color(p.text_muted),
                                                 );
                                             } else {
+                                                let spk_scroll_h = target_card_h
+                                                    .map(|th| {
+                                                        (card_top + th - 20.0 - ui.cursor().top())
+                                                            .max(220.0)
+                                                    })
+                                                    .unwrap_or(480.0);
                                                 ScrollArea::vertical()
                                                     .id_salt("stats_speakers_scroll")
-                                                    .min_scrolled_height(480.0)
-                                                    .max_height(480.0)
+                                                    .min_scrolled_height(spk_scroll_h)
+                                                    .max_height(spk_scroll_h)
                                                     .auto_shrink([false, false])
                                                     .show(ui, |ui| {
                                                         let row_w = (inner_w - 8.0).max(180.0);
@@ -1116,12 +1141,18 @@ impl FolioApp {
                                                                 metric as f32 / max_metric as f32;
                                                             let pct =
                                                                 sp.total as f64 * 100.0 / grand_total;
+                                                            let detail_btn_w = 48.0_f32;
+                                                            let main_row_w =
+                                                                (row_w - detail_btn_w - 6.0)
+                                                                    .max(140.0);
 
-                                                            let (row_r, resp) =
-                                                                ui.allocate_exact_size(
-                                                                    Vec2::new(row_w, 54.0),
-                                                                    Sense::click(),
-                                                                );
+                                                            ui.horizontal(|ui| {
+                                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                                let (row_r, resp) =
+                                                                    ui.allocate_exact_size(
+                                                                        Vec2::new(main_row_w, 54.0),
+                                                                        Sense::click(),
+                                                                    );
                                                             if resp.hovered() {
                                                                 ui.painter().rect_filled(
                                                                     row_r,
@@ -1287,11 +1318,26 @@ impl FolioApp {
                                                                         wxid: sp.wxid.clone(),
                                                                         name: sp.name.clone(),
                                                                         is_me: sp.is_me,
-                                                                        scope_chat,
+                                                                        scope_chat: scope_chat.clone(),
                                                                     },
                                                                     speaker_preview_type,
                                                                 ));
                                                             }
+                                                            if compact_button(ui, "详情")
+                                                                .on_hover_text(format!(
+                                                                    "查看「{}」个人详细信息卡片",
+                                                                    sp.name
+                                                                ))
+                                                                .clicked()
+                                                            {
+                                                                *open_detail = Some((
+                                                                    sp.wxid.clone(),
+                                                                    sp.name.clone(),
+                                                                    sp.is_me,
+                                                                    scope_chat,
+                                                                ));
+                                                            }
+                                                            });
                                                             ui.add_space(2.0);
                                                         }
                                                     });
@@ -1300,40 +1346,137 @@ impl FolioApp {
                                     });
                                 };
 
-                            let render_types = |ui: &mut egui::Ui, w: f32| {
+                            let mut clicked_type_filter: Option<StatsTypeFilter> = None;
+                            let render_types = |ui: &mut egui::Ui,
+                                                w: f32,
+                                                active_type: StatsTypeFilter,
+                                                out_type: &mut Option<StatsTypeFilter>| {
                                 fixed_card(ui, w, |ui| {
                                     let bar_w = (w - 40.0).max(120.0);
-                                    ui.label(
-                                        RichText::new("消息类型构成")
-                                            .size(14.5)
-                                            .strong()
-                                            .color(p.text_primary),
-                                    );
-                                    ui.add_space(10.0);
-                                    let tot = report.total_messages.max(1) as f32;
-                                    for (idx, (k, v)) in
-                                        report.type_counts.iter().take(7).enumerate()
-                                    {
-                                        let ratio = (*v as f32) / tot;
-                                        let pct = (ratio * 100.0).round() as usize;
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(k).size(12.0).color(p.text_primary),
-                                            );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("消息类型构成")
+                                                .size(14.5)
+                                                .strong()
+                                                .color(p.text_primary),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if active_type != StatsTypeFilter::All {
+                                                    if compact_button(ui, "查看全部")
+                                                        .on_hover_text("清除消息类型筛选，恢复查看全部类型")
+                                                        .clicked()
+                                                    {
+                                                        *out_type = Some(StatsTypeFilter::All);
+                                                    }
+                                                } else {
                                                     ui.label(
-                                                        RichText::new(format!("{v} ({pct}%)"))
-                                                            .size(11.5)
+                                                        RichText::new("点击看谁发最多")
+                                                            .size(11.0)
                                                             .color(p.text_muted),
                                                     );
-                                                },
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(8.0);
+                                    let tot = report.total_messages.max(1) as f32;
+                                    for (idx, item) in
+                                        report.type_counts.iter().take(8).enumerate()
+                                    {
+                                        let ratio = (item.count as f32) / tot;
+                                        let pct = (ratio * 100.0).round() as usize;
+                                        let is_selected = item
+                                            .filter
+                                            .is_some_and(|tf| active_type == tf);
+                                        let sense = if item.filter.is_some() {
+                                            Sense::click()
+                                        } else {
+                                            Sense::hover()
+                                        };
+                                        let (row_r, resp) = ui.allocate_exact_size(
+                                            Vec2::new(bar_w, 34.0),
+                                            sense,
+                                        );
+                                        if item.filter.is_some() && resp.hovered() {
+                                            ui.ctx().set_cursor_icon(
+                                                egui::CursorIcon::PointingHand,
                                             );
-                                        });
-                                        let (bar_r, _) = ui.allocate_exact_size(
-                                            Vec2::new(bar_w, 4.0),
-                                            Sense::hover(),
+                                        }
+                                        if is_selected {
+                                            ui.painter().rect_filled(
+                                                row_r,
+                                                CornerRadius::same(RADIUS_SM),
+                                                p.accent_soft,
+                                            );
+                                        } else if item.filter.is_some() && resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                row_r,
+                                                CornerRadius::same(RADIUS_SM),
+                                                p.bg_subtle,
+                                            );
+                                        }
+
+                                        let pad_x = 4.0;
+                                        let tx = row_r.left() + pad_x;
+                                        let rx = row_r.right() - pad_x;
+                                        let label_col = if is_selected || (item.filter.is_some() && resp.hovered()) {
+                                            p.accent
+                                        } else {
+                                            p.text_primary
+                                        };
+                                        let right_str = if item.top_sender_count > 0
+                                            && !item.top_sender_name.is_empty()
+                                        {
+                                            let top_short: String = item
+                                                .top_sender_name
+                                                .chars()
+                                                .take(8)
+                                                .collect();
+                                            let ellipsis = if item.top_sender_name.chars().count() > 8 {
+                                                "…"
+                                            } else {
+                                                ""
+                                            };
+                                            format!(
+                                                "最多 {top_short}{ellipsis}({}) · {} ({pct}%)",
+                                                item.top_sender_count, item.count
+                                            )
+                                        } else {
+                                            format!("{} ({pct}%)", item.count)
+                                        };
+                                        let r_galley = ui.painter().layout_no_wrap(
+                                            right_str,
+                                            FontId::proportional(11.0),
+                                            if is_selected { p.accent } else { p.text_muted },
+                                        );
+                                        let name_clip = Rect::from_min_max(
+                                            pos2(tx, row_r.top() + 2.0),
+                                            pos2(
+                                                (rx - r_galley.size().x - 6.0).max(tx + 44.0),
+                                                row_r.top() + 22.0,
+                                            ),
+                                        );
+                                        ui.painter().with_clip_rect(name_clip).text(
+                                            pos2(tx, row_r.top() + 12.0),
+                                            Align2::LEFT_CENTER,
+                                            &item.label,
+                                            FontId::proportional(12.0),
+                                            label_col,
+                                        );
+                                        ui.painter().galley(
+                                            pos2(
+                                                rx - r_galley.size().x,
+                                                row_r.top() + 12.0 - r_galley.size().y * 0.5,
+                                            ),
+                                            r_galley,
+                                            if is_selected { p.accent } else { p.text_muted },
+                                        );
+
+                                        let bar_r = Rect::from_min_size(
+                                            pos2(tx, row_r.bottom() - 8.0),
+                                            Vec2::new((rx - tx).max(20.0), 4.0),
                                         );
                                         ui.painter().rect_filled(
                                             bar_r,
@@ -1344,7 +1487,7 @@ impl FolioApp {
                                             bar_r.min,
                                             Vec2::new((bar_r.width() * ratio).max(2.0), 4.0),
                                         );
-                                        let col = if idx == 0 {
+                                        let col = if is_selected || idx == 0 {
                                             p.accent
                                         } else {
                                             p.text_muted
@@ -1354,91 +1497,188 @@ impl FolioApp {
                                             CornerRadius::same(2),
                                             col,
                                         );
-                                        ui.add_space(5.0);
+
+                                        if let Some(tf) = item.filter {
+                                            let tip = if is_selected {
+                                                format!("点击取消「{}」筛选", item.label)
+                                            } else if item.top_sender_count > 0
+                                                && !item.top_sender_name.is_empty()
+                                            {
+                                                format!(
+                                                    "点击按「{}」查看发言人排行（最多：{} · {} 条）",
+                                                    item.label,
+                                                    item.top_sender_name,
+                                                    item.top_sender_count
+                                                )
+                                            } else {
+                                                format!("点击按「{}」查看发言人排行", item.label)
+                                            };
+                                            if resp.on_hover_text(tip).clicked() {
+                                                *out_type = Some(tf);
+                                            }
+                                        }
+                                        ui.add_space(2.0);
                                     }
                                 });
                             };
 
                             let mut clicked_month: Option<String> = None;
-                            let render_monthly =
-                                |app: &mut FolioApp, ui: &mut egui::Ui, w: f32, out_month: &mut Option<String>| {
-                                    fixed_card(ui, w, |ui| {
-                                        let inner_w = (w - 40.0).max(160.0);
-                                        ui.horizontal(|ui| {
+                            let render_monthly = |app: &mut FolioApp,
+                                                  ui: &mut egui::Ui,
+                                                  w: f32,
+                                                  out_month: &mut Option<String>| {
+                                fixed_card(ui, w, |ui| {
+                                    let inner_w = (w - 40.0).max(160.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("月度消息趋势")
+                                                .size(14.5)
+                                                .strong()
+                                                .color(p.text_primary),
+                                        );
+                                        if let Some(ref fm) = app.stats_focus_month {
                                             ui.label(
-                                                RichText::new("月度消息趋势")
-                                                    .size(14.5)
+                                                RichText::new(format!("· 已选 {fm}"))
+                                                    .size(11.5)
                                                     .strong()
-                                                    .color(p.text_primary),
+                                                    .color(p.accent),
                                             );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        RichText::new("点击柱条查看当月排行")
-                                                            .size(11.0)
-                                                            .color(p.text_muted),
-                                                    );
-                                                },
-                                            );
-                                        });
-                                        ui.add_space(8.0);
-                                        if let Some(ym) = paint_monthly_chart(
-                                            ui,
-                                            "stats_global_monthly",
-                                            &report.monthly_counts,
-                                            inner_w,
-                                            188.0,
-                                            &mut app.stats_monthly_range,
-                                            &mut app.stats_monthly_start,
-                                            &mut app.stats_monthly_end,
-                                        ) {
-                                            *out_month = Some(ym);
                                         }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let hint = if app.stats_focus_month.is_some() {
+                                                    "再次点击已选柱条取消"
+                                                } else {
+                                                    "点击柱条筛选当月"
+                                                };
+                                                ui.label(
+                                                    RichText::new(hint)
+                                                        .size(11.0)
+                                                        .color(p.text_muted),
+                                                );
+                                            },
+                                        );
                                     });
-                                };
+                                    ui.add_space(8.0);
+                                    let sel_m = app.stats_focus_month.clone();
+                                    if let Some(ym) = paint_monthly_chart(
+                                        ui,
+                                        "stats_global_monthly",
+                                        &report.monthly_counts,
+                                        sel_m.as_deref(),
+                                        inner_w,
+                                        188.0,
+                                        &mut app.stats_monthly_range,
+                                        &mut app.stats_monthly_start,
+                                        &mut app.stats_monthly_end,
+                                    ) {
+                                        *out_month = Some(ym);
+                                    }
+                                });
+                            };
 
                             if page_w >= 820.0 {
                                 let gap = 14.0_f32;
                                 let left_w = ((page_w - gap) * 0.58).floor();
                                 let right_w = page_w - gap - left_w;
-                                ui.horizontal_top(|ui| {
-                                    ui.spacing_mut().item_spacing.x = gap;
-                                    render_leaderboard(
-                                        self,
-                                        ui,
-                                        left_w,
-                                        &mut jump_to_chat_stats,
-                                        &mut open_preview,
-                                    );
-                                    ui.vertical(|ui| {
+                                let row_top = ui.cursor().min;
+
+                                // Render right column first to measure its exact height on this frame,
+                                // then size the left leaderboard card so both bottom edges align pixel-for-pixel.
+                                let right_rect = Rect::from_min_size(
+                                    pos2(row_top.x + left_w + gap, row_top.y),
+                                    Vec2::new(right_w, 2000.0),
+                                );
+                                let active_type_now = self.stats_type;
+                                let right_res = ui.allocate_new_ui(
+                                    egui::UiBuilder::new().max_rect(right_rect),
+                                    |ui| {
                                         ui.set_min_width(right_w);
                                         ui.set_max_width(right_w);
-                                        render_types(ui, right_w);
+                                        render_types(
+                                            ui,
+                                            right_w,
+                                            active_type_now,
+                                            &mut clicked_type_filter,
+                                        );
                                         ui.add_space(12.0);
-                                        render_monthly(self, ui, right_w, &mut clicked_month);
-                                    });
-                                });
+                                        render_monthly(
+                                            self,
+                                            ui,
+                                            right_w,
+                                            &mut clicked_month,
+                                        );
+                                    },
+                                );
+                                let right_h = right_res.response.rect.height();
+
+                                let left_rect = Rect::from_min_size(
+                                    row_top,
+                                    Vec2::new(left_w, right_h.max(200.0)),
+                                );
+                                let left_res = ui.allocate_new_ui(
+                                    egui::UiBuilder::new().max_rect(left_rect),
+                                    |ui| {
+                                        render_leaderboard(
+                                            self,
+                                            ui,
+                                            left_w,
+                                            Some(right_h),
+                                            &mut jump_to_chat_stats,
+                                            &mut open_preview,
+                                            &mut open_person_detail_req,
+                                        );
+                                    },
+                                );
+                                let total_h = right_h.max(left_res.response.rect.height());
+                                ui.allocate_rect(
+                                    Rect::from_min_size(row_top, Vec2::new(page_w, total_h)),
+                                    Sense::hover(),
+                                );
                             } else {
                                 render_leaderboard(
                                     self,
                                     ui,
                                     page_w,
+                                    None,
                                     &mut jump_to_chat_stats,
                                     &mut open_preview,
+                                    &mut open_person_detail_req,
                                 );
                                 ui.add_space(12.0);
-                                render_types(ui, page_w);
+                                render_types(
+                                    ui,
+                                    page_w,
+                                    self.stats_type,
+                                    &mut clicked_type_filter,
+                                );
                                 ui.add_space(12.0);
-                                render_monthly(self, ui, page_w, &mut clicked_month);
+                                render_monthly(
+                                    self,
+                                    ui,
+                                    page_w,
+                                    &mut clicked_month,
+                                );
                             }
-                            if let Some(ym) = clicked_month
-                                && let Some((ms, me)) = month_to_date_bounds(&ym)
-                            {
+                            if let Some(tf) = clicked_type_filter {
                                 self.push_stats_history();
-                                self.stats_date_preset = StatsDatePreset::Custom;
-                                self.stats_start_date = ms;
-                                self.stats_end_date = me;
+                                if tf == StatsTypeFilter::All || self.stats_type == tf {
+                                    self.stats_type = StatsTypeFilter::All;
+                                } else {
+                                    self.stats_type = tf;
+                                    if is_global_report {
+                                        self.stats_rank_tab = StatsRankTab::Speakers;
+                                    }
+                                }
+                                need_requery = true;
+                            }
+                            if let Some(ym) = clicked_month {
+                                if self.stats_focus_month.as_deref() == Some(ym.as_str()) {
+                                    self.stats_focus_month = None;
+                                } else {
+                                    self.stats_focus_month = Some(ym);
+                                }
                                 self.stats_focus_date = None;
                                 self.stats_focus_weekday_hour = None;
                                 need_requery = true;
@@ -1678,11 +1918,14 @@ impl FolioApp {
             self.stats_speaker_query.clear();
             self.stats_calendar_year = None;
             self.stats_calendar_show_all = false;
+            self.stats_focus_month = None;
             self.stats_focus_date = None;
             self.stats_focus_weekday_hour = None;
             self.trigger_stats_query();
         } else if let Some((wxid, name)) = jump_to_chat_stats {
             self.open_conversation_stats(wxid, name);
+        } else if let Some((wxid, name, is_me, scope_chat)) = open_person_detail_req {
+            self.open_person_detail(wxid, name, is_me, scope_chat);
         } else if need_requery {
             self.trigger_stats_query();
         }
@@ -1704,8 +1947,10 @@ impl FolioApp {
         let mut requery_now = false;
         let mut open_full_stats_tab = false;
         let mut open_speaker_preview: Option<(String, String, bool)> = None;
+        let mut open_speaker_detail: Option<(String, String, bool)> = None;
 
         if !self.stats_preview_open
+            && !self.person_detail_open
             && self.lightbox_path.is_none()
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
@@ -1713,15 +1958,17 @@ impl FolioApp {
         }
 
         let screen = ctx.screen_rect();
+        let backdrop_alpha = if theme::is_dark() { 110 } else { 52 };
         egui::Area::new(egui::Id::new("folio_chat_stats_backdrop"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (_, bg_resp) = ui.allocate_exact_size(screen.size(), Sense::click());
                 ui.painter()
-                    .rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(115));
+                    .rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(backdrop_alpha));
                 if !opened_this_frame
                     && !self.stats_preview_open
+                    && !self.person_detail_open
                     && self.lightbox_path.is_none()
                     && !ctx.memory(|m| m.any_popup_open())
                     && bg_resp.clicked()
@@ -1743,12 +1990,12 @@ impl FolioApp {
         let my_wxid = self.config.my_wxid.clone();
         let wd_names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
-        egui::Area::new(egui::Id::new("folio_chat_stats_modal"))
+        let modal_resp = egui::Area::new(egui::Id::new("folio_chat_stats_modal"))
             .order(egui::Order::Middle)
             .fixed_pos(modal_pos)
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(p.bg_app)
+                    .fill(p.bg_modal)
                     .corner_radius(CornerRadius::same(RADIUS_LG))
                     .stroke(Stroke::new(1.0_f32, p.border_strong))
                     .shadow(egui::Shadow {
@@ -2037,232 +2284,17 @@ impl FolioApp {
                                 let col_gap = 12.0_f32;
                                 let left_w = ((body_w - col_gap) * 0.52).floor().max(240.0);
                                 let right_w = (body_w - col_gap - left_w).max(220.0);
+                                let row_top = ui.cursor().min;
 
-                                ui.horizontal_top(|ui| {
-                                    ui.spacing_mut().item_spacing.x = col_gap;
-
-                                    // Left: Speakers leaderboard
-                                    Frame::new()
-                                        .fill(p.bg_surface)
-                                        .corner_radius(CornerRadius::same(RADIUS_MD))
-                                        .stroke(Stroke::new(1.0_f32, p.border_hairline))
-                                        .inner_margin(Margin::same(14))
-                                        .show(ui, |ui| {
-                                            ui.vertical(|ui| {
-                                                ui.set_min_width(left_w - 28.0);
-                                                ui.set_max_width(left_w - 28.0);
-                                                ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "发言人排行 ({})",
-                                                        report.speakers.len()
-                                                    ))
-                                                    .size(13.5)
-                                                    .strong()
-                                                    .color(p.text_primary),
-                                                );
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new("点击预览发言")
-                                                                .size(11.0)
-                                                                .color(p.text_muted),
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                            ui.add_space(8.0);
-
-                                            if report.speakers.is_empty() {
-                                                ui.label(
-                                                    RichText::new("当前筛选条件下暂无发言人")
-                                                        .size(12.0)
-                                                        .color(p.text_muted),
-                                                );
-                                            } else {
-                                                let max_sp = report
-                                                    .speakers
-                                                    .first()
-                                                    .map(|s| s.total)
-                                                    .unwrap_or(1)
-                                                    .max(1);
-                                                egui::ScrollArea::vertical()
-                                                    .id_salt("chat_stats_modal_speakers")
-                                                    .min_scrolled_height(320.0)
-                                                    .max_height(360.0)
-                                                    .auto_shrink([false, false])
-                                                    .show(ui, |ui| {
-                                                        for (idx, sp) in
-                                                            report.speakers.iter().take(60).enumerate()
-                                                        {
-                                                            let frac =
-                                                                sp.total as f32 / max_sp as f32;
-                                                            let row_w = ui.available_width();
-                                                            let (row_r, row_resp) = ui
-                                                                .allocate_exact_size(
-                                                                    Vec2::new(row_w, 42.0),
-                                                                    Sense::click(),
-                                                                );
-                                                            if row_resp.hovered() {
-                                                                ui.ctx().set_cursor_icon(
-                                                                    egui::CursorIcon::PointingHand,
-                                                                );
-                                                                ui.painter().rect_filled(
-                                                                    row_r,
-                                                                    CornerRadius::same(RADIUS_SM),
-                                                                    p.bg_subtle,
-                                                                );
-                                                            }
-                                                            let rank_col = if idx < 3 {
-                                                                p.accent
-                                                            } else {
-                                                                p.text_muted
-                                                            };
-                                                            ui.painter().text(
-                                                                pos2(
-                                                                    row_r.left() + 14.0,
-                                                                    row_r.center().y,
-                                                                ),
-                                                                Align2::CENTER_CENTER,
-                                                                format!("{}", idx + 1),
-                                                                FontId::monospace(11.5),
-                                                                rank_col,
-                                                            );
-                                                            let av_key = if sp.is_me
-                                                                && !my_wxid.is_empty()
-                                                            {
-                                                                my_wxid.as_str()
-                                                            } else {
-                                                                sp.wxid.as_str()
-                                                            };
-                                                            let av_tex = self
-                                                                .image_cache
-                                                                .get_avatar(av_key, self.db.as_ref());
-                                                            let av_rect = Rect::from_center_size(
-                                                                pos2(
-                                                                    row_r.left() + 40.0,
-                                                                    row_r.center().y,
-                                                                ),
-                                                                Vec2::splat(24.0),
-                                                            );
-                                                            if let Some(tex) = av_tex {
-                                                                ui.painter().image(
-                                                                    tex.id(),
-                                                                    av_rect,
-                                                                    Rect::from_min_max(
-                                                                        pos2(0.0, 0.0),
-                                                                        pos2(1.0, 1.0),
-                                                                    ),
-                                                                    Color32::WHITE,
-                                                                );
-                                                            } else {
-                                                                ui.painter().circle_filled(
-                                                                    av_rect.center(),
-                                                                    12.0,
-                                                                    p.accent_soft,
-                                                                );
-                                                                let ch: String = sp
-                                                                    .name
-                                                                    .chars()
-                                                                    .next()
-                                                                    .map(|c| c.to_string())
-                                                                    .unwrap_or_else(|| "友".into());
-                                                                ui.painter().text(
-                                                                    av_rect.center(),
-                                                                    Align2::CENTER_CENTER,
-                                                                    ch,
-                                                                    FontId::proportional(11.0),
-                                                                    p.accent,
-                                                                );
-                                                            }
-                                                            let text_left = row_r.left() + 60.0;
-                                                            let right_edge = row_r.right() - 10.0;
-                                                            let pct = if total > 0 {
-                                                                (sp.total as f64 * 100.0
-                                                                    / total as f64)
-                                                                    .round()
-                                                                    as usize
-                                                            } else {
-                                                                0
-                                                            };
-                                                            let stat_str =
-                                                                format!("{} 条 ({pct}%)", sp.total);
-                                                            ui.painter().text(
-                                                                pos2(
-                                                                    right_edge,
-                                                                    row_r.top() + 13.0,
-                                                                ),
-                                                                Align2::RIGHT_CENTER,
-                                                                &stat_str,
-                                                                FontId::monospace(11.5),
-                                                                p.accent,
-                                                            );
-                                                            let name_clip = Rect::from_min_max(
-                                                                pos2(text_left, row_r.top()),
-                                                                pos2(
-                                                                    (right_edge - 96.0)
-                                                                        .max(text_left + 40.0),
-                                                                    row_r.top() + 26.0,
-                                                                ),
-                                                            );
-                                                            ui.painter()
-                                                                .with_clip_rect(name_clip)
-                                                                .text(
-                                                                    pos2(
-                                                                        text_left,
-                                                                        row_r.top() + 13.0,
-                                                                    ),
-                                                                    Align2::LEFT_CENTER,
-                                                                    &sp.name,
-                                                                    FontId::proportional(12.5),
-                                                                    p.text_primary,
-                                                                );
-                                                            let bar_w =
-                                                                (right_edge - text_left).max(40.0);
-                                                            let bar_bg = Rect::from_min_size(
-                                                                pos2(text_left, row_r.bottom() - 9.0),
-                                                                Vec2::new(bar_w, 4.0),
-                                                            );
-                                                            ui.painter().rect_filled(
-                                                                bar_bg,
-                                                                CornerRadius::same(2),
-                                                                p.bg_app,
-                                                            );
-                                                            let bar_fg = Rect::from_min_size(
-                                                                bar_bg.min,
-                                                                Vec2::new(
-                                                                    (bar_w * frac).max(3.0),
-                                                                    4.0,
-                                                                ),
-                                                            );
-                                                            ui.painter().rect_filled(
-                                                                bar_fg,
-                                                                CornerRadius::same(2),
-                                                                if idx == 0 {
-                                                                    p.accent
-                                                                } else {
-                                                                    p.border_strong
-                                                                },
-                                                            );
-                                                            if row_resp.clicked() {
-                                                                open_speaker_preview = Some((
-                                                                    sp.wxid.clone(),
-                                                                    sp.name.clone(),
-                                                                    sp.is_me,
-                                                                ));
-                                                            }
-                                                            ui.add_space(3.0);
-                                                        }
-                                                    });
-                                            }
-                                            });
-                                        });
-
-                                    // Right: Type Breakdown + Monthly Trend
-                                    ui.vertical(|ui| {
+                                // Render right column first to measure its exact height, then match
+                                // left leaderboard card height so both bottoms align pixel-for-pixel.
+                                let right_rect = Rect::from_min_size(
+                                    pos2(row_top.x + left_w + col_gap, row_top.y),
+                                    Vec2::new(right_w, 2000.0),
+                                );
+                                let right_res = ui.allocate_new_ui(
+                                    egui::UiBuilder::new().max_rect(right_rect),
+                                    |ui| {
                                         ui.set_min_width(right_w);
                                         ui.set_max_width(right_w);
 
@@ -2274,75 +2306,217 @@ impl FolioApp {
                                             .show(ui, |ui| {
                                                 ui.set_min_width(right_w - 28.0);
                                                 ui.set_max_width(right_w - 28.0);
-                                                ui.label(
-                                                    RichText::new("消息类型构成")
-                                                        .size(13.5)
-                                                        .strong()
-                                                        .color(p.text_primary),
-                                                );
-                                                ui.add_space(8.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new("消息类型构成")
+                                                            .size(13.5)
+                                                            .strong()
+                                                            .color(p.text_primary),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if self.chat_stats_modal_type
+                                                                != StatsTypeFilter::All
+                                                            {
+                                                                if compact_button(ui, "查看全部")
+                                                                    .on_hover_text(
+                                                                        "清除消息类型筛选，恢复查看全部类型",
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    self.chat_stats_modal_type =
+                                                                        StatsTypeFilter::All;
+                                                                    requery_now = true;
+                                                                }
+                                                            } else {
+                                                                ui.label(
+                                                                    RichText::new("点击看谁发最多")
+                                                                        .size(11.0)
+                                                                        .color(p.text_muted),
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                ui.add_space(6.0);
                                                 let max_t = report
                                                     .type_counts
                                                     .first()
-                                                    .map(|(_, c)| *c)
+                                                    .map(|t| t.count)
                                                     .unwrap_or(1)
                                                     .max(1);
                                                 let bar_full = (right_w - 28.0).max(80.0);
-                                                for (i, (label, cnt)) in
-                                                    report.type_counts.iter().take(7).enumerate()
+                                                for (i, item) in
+                                                    report.type_counts.iter().take(8).enumerate()
                                                 {
                                                     let pct = if total > 0 {
-                                                        (*cnt as f64 * 100.0 / total as f64).round()
+                                                        (item.count as f64 * 100.0 / total as f64)
+                                                            .round()
                                                             as usize
                                                     } else {
                                                         0
                                                     };
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(
-                                                            RichText::new(label)
-                                                                .size(12.0)
-                                                                .color(p.text_primary),
+                                                    let is_selected = item.filter.is_some_and(
+                                                        |tf| self.chat_stats_modal_type == tf,
+                                                    );
+                                                    let sense = if item.filter.is_some() {
+                                                        Sense::click()
+                                                    } else {
+                                                        Sense::hover()
+                                                    };
+                                                    let (row_r, resp) = ui.allocate_exact_size(
+                                                        Vec2::new(bar_full, 33.0),
+                                                        sense,
+                                                    );
+                                                    if item.filter.is_some() && resp.hovered() {
+                                                        ui.ctx().set_cursor_icon(
+                                                            egui::CursorIcon::PointingHand,
                                                         );
-                                                        ui.with_layout(
-                                                            egui::Layout::right_to_left(
-                                                                egui::Align::Center,
-                                                            ),
-                                                            |ui| {
-                                                                ui.label(
-                                                                    RichText::new(format!(
-                                                                        "{cnt} ({pct}%)"
-                                                                    ))
-                                                                    .size(11.5)
-                                                                    .color(p.text_muted),
-                                                                );
-                                                            },
+                                                    }
+                                                    if is_selected {
+                                                        ui.painter().rect_filled(
+                                                            row_r,
+                                                            CornerRadius::same(RADIUS_SM),
+                                                            p.accent_soft,
                                                         );
-                                                    });
-                                                    let (br, _) = ui.allocate_exact_size(
-                                                        Vec2::new(bar_full, 5.0),
-                                                        Sense::hover(),
+                                                    } else if item.filter.is_some()
+                                                        && resp.hovered()
+                                                    {
+                                                        ui.painter().rect_filled(
+                                                            row_r,
+                                                            CornerRadius::same(RADIUS_SM),
+                                                            p.bg_subtle,
+                                                        );
+                                                    }
+
+                                                    let tx = row_r.left() + 4.0;
+                                                    let rx = row_r.right() - 4.0;
+                                                    let lbl_col = if is_selected
+                                                        || (item.filter.is_some()
+                                                            && resp.hovered())
+                                                    {
+                                                        p.accent
+                                                    } else {
+                                                        p.text_primary
+                                                    };
+                                                    let right_str = if item.top_sender_count > 0
+                                                        && !item.top_sender_name.is_empty()
+                                                    {
+                                                        let top_short: String = item
+                                                            .top_sender_name
+                                                            .chars()
+                                                            .take(7)
+                                                            .collect();
+                                                        let ellipsis = if item
+                                                            .top_sender_name
+                                                            .chars()
+                                                            .count()
+                                                            > 7
+                                                        {
+                                                            "…"
+                                                        } else {
+                                                            ""
+                                                        };
+                                                        format!(
+                                                            "最多 {top_short}{ellipsis}({}) · {} ({pct}%)",
+                                                            item.top_sender_count, item.count
+                                                        )
+                                                    } else {
+                                                        format!("{} ({pct}%)", item.count)
+                                                    };
+                                                    let r_col = if is_selected {
+                                                        p.accent
+                                                    } else {
+                                                        p.text_muted
+                                                    };
+                                                    let r_galley = ui.painter().layout_no_wrap(
+                                                        right_str,
+                                                        FontId::proportional(10.8),
+                                                        r_col,
+                                                    );
+                                                    let name_clip = Rect::from_min_max(
+                                                        pos2(tx, row_r.top() + 2.0),
+                                                        pos2(
+                                                            (rx - r_galley.size().x - 6.0)
+                                                                .max(tx + 40.0),
+                                                            row_r.top() + 21.0,
+                                                        ),
+                                                    );
+                                                    ui.painter().with_clip_rect(name_clip).text(
+                                                        pos2(tx, row_r.top() + 11.5),
+                                                        Align2::LEFT_CENTER,
+                                                        &item.label,
+                                                        FontId::proportional(11.8),
+                                                        lbl_col,
+                                                    );
+                                                    ui.painter().galley(
+                                                        pos2(
+                                                            rx - r_galley.size().x,
+                                                            row_r.top() + 11.5
+                                                                - r_galley.size().y * 0.5,
+                                                        ),
+                                                        r_galley,
+                                                        r_col,
+                                                    );
+                                                    let br = Rect::from_min_size(
+                                                        pos2(tx, row_r.bottom() - 8.0),
+                                                        Vec2::new((rx - tx).max(20.0), 4.0),
                                                     );
                                                     ui.painter().rect_filled(
                                                         br,
                                                         CornerRadius::same(2),
                                                         p.bg_app,
                                                     );
-                                                    let fw = (bar_full
-                                                        * (*cnt as f32 / max_t as f32))
+                                                    let fw = (br.width()
+                                                        * (item.count as f32 / max_t as f32))
                                                         .max(3.0);
                                                     ui.painter().rect_filled(
                                                         Rect::from_min_size(
                                                             br.min,
-                                                            Vec2::new(fw, 5.0),
+                                                            Vec2::new(fw, 4.0),
                                                         ),
                                                         CornerRadius::same(2),
-                                                        if i == 0 {
+                                                        if is_selected || i == 0 {
                                                             p.accent
                                                         } else {
                                                             p.border_strong
                                                         },
                                                     );
-                                                    ui.add_space(5.0);
+                                                    if let Some(tf) = item.filter {
+                                                        let tip = if is_selected {
+                                                            format!(
+                                                                "点击取消「{}」筛选",
+                                                                item.label
+                                                            )
+                                                        } else if item.top_sender_count > 0
+                                                            && !item.top_sender_name.is_empty()
+                                                        {
+                                                            format!(
+                                                                "点击按「{}」查看发言人排行（最多：{} · {} 条）",
+                                                                item.label,
+                                                                item.top_sender_name,
+                                                                item.top_sender_count
+                                                            )
+                                                        } else {
+                                                            format!(
+                                                                "点击按「{}」查看发言人排行",
+                                                                item.label
+                                                            )
+                                                        };
+                                                        if resp.on_hover_text(tip).clicked() {
+                                                            self.chat_stats_modal_type =
+                                                                if is_selected {
+                                                                    StatsTypeFilter::All
+                                                                } else {
+                                                                    tf
+                                                                };
+                                                            requery_now = true;
+                                                        }
+                                                    }
+                                                    ui.add_space(2.0);
                                                 }
                                             });
 
@@ -2363,53 +2537,394 @@ impl FolioApp {
                                                             .strong()
                                                             .color(p.text_primary),
                                                     );
+                                                    if let Some(ref fm) =
+                                                        self.chat_stats_modal_focus_month
+                                                    {
+                                                        ui.label(
+                                                            RichText::new(format!("· 已选 {fm}"))
+                                                                .size(11.0)
+                                                                .strong()
+                                                                .color(p.accent),
+                                                        );
+                                                    }
                                                     ui.with_layout(
                                                         egui::Layout::right_to_left(
                                                             egui::Align::Center,
                                                         ),
                                                         |ui| {
+                                                            let hint = if self
+                                                                .chat_stats_modal_focus_month
+                                                                .is_some()
+                                                            {
+                                                                "再次点击已选柱条取消"
+                                                            } else {
+                                                                "点击柱条筛选当月"
+                                                            };
                                                             ui.label(
-                                                                RichText::new(
-                                                                    "点击柱条查看当月排行",
-                                                                )
-                                                                .size(11.0)
-                                                                .color(p.text_muted),
+                                                                RichText::new(hint)
+                                                                    .size(11.0)
+                                                                    .color(p.text_muted),
                                                             );
                                                         },
                                                     );
                                                 });
                                                 ui.add_space(8.0);
+                                                let sel_modal_m =
+                                                    self.chat_stats_modal_focus_month.clone();
                                                 if let Some(ym) = paint_monthly_chart(
                                                     ui,
                                                     "chat_stats_modal_monthly",
                                                     &report.monthly_counts,
+                                                    sel_modal_m.as_deref(),
                                                     (right_w - 28.0).max(160.0),
                                                     156.0,
                                                     &mut self.chat_stats_monthly_range,
                                                     &mut self.chat_stats_monthly_start,
                                                     &mut self.chat_stats_monthly_end,
                                                 ) {
-                                                    if let Some((s, e)) = month_to_date_bounds(&ym)
+                                                    if self
+                                                        .chat_stats_modal_focus_month
+                                                        .as_deref()
+                                                        == Some(ym.as_str())
                                                     {
-                                                        self.chat_stats_modal_date_preset =
-                                                            StatsDatePreset::Custom;
-                                                        self.chat_stats_modal_start_date = s;
-                                                        self.chat_stats_modal_end_date = e;
-                                                        requery_now = true;
+                                                        self.chat_stats_modal_focus_month = None;
+                                                    } else {
+                                                        self.chat_stats_modal_focus_month =
+                                                            Some(ym);
                                                     }
+                                                    requery_now = true;
                                                 }
                                             });
-                                    });
-                                });
+                                    },
+                                );
+                                let right_h = right_res.response.rect.height();
+
+                                // Left: Speakers leaderboard aligned to exact right column bottom
+                                let left_rect = Rect::from_min_size(
+                                    row_top,
+                                    Vec2::new(left_w, right_h.max(200.0)),
+                                );
+                                let left_res = ui.allocate_new_ui(
+                                    egui::UiBuilder::new().max_rect(left_rect),
+                                    |ui| {
+                                        let card_top = ui.cursor().top();
+                                        Frame::new()
+                                            .fill(p.bg_surface)
+                                            .corner_radius(CornerRadius::same(RADIUS_MD))
+                                            .stroke(Stroke::new(1.0_f32, p.border_hairline))
+                                            .inner_margin(Margin::same(14))
+                                            .show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_min_width(left_w - 28.0);
+                                                    ui.set_max_width(left_w - 28.0);
+                                                    ui.set_min_height((right_h - 28.0).max(0.0));
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "发言人排行 ({})",
+                                                                report.speakers.len()
+                                                            ))
+                                                            .size(13.5)
+                                                            .strong()
+                                                            .color(p.text_primary),
+                                                        );
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                ui.label(
+                                                                    RichText::new("点击预览发言")
+                                                                        .size(11.0)
+                                                                        .color(p.text_muted),
+                                                                );
+                                                            },
+                                                        );
+                                                    });
+                                                    ui.add_space(8.0);
+
+                                                    if report.speakers.is_empty() {
+                                                        ui.label(
+                                                            RichText::new("当前筛选条件下暂无发言人")
+                                                                .size(12.0)
+                                                                .color(p.text_muted),
+                                                        );
+                                                    } else {
+                                                        let max_sp = report
+                                                            .speakers
+                                                            .first()
+                                                            .map(|s| s.total)
+                                                            .unwrap_or(1)
+                                                            .max(1);
+                                                        let spk_scroll_h = (card_top + right_h
+                                                            - 14.0
+                                                            - ui.cursor().top())
+                                                        .max(180.0);
+                                                        egui::ScrollArea::vertical()
+                                                            .id_salt("chat_stats_modal_speakers")
+                                                            .min_scrolled_height(spk_scroll_h)
+                                                            .max_height(spk_scroll_h)
+                                                            .auto_shrink([false, false])
+                                                            .show(ui, |ui| {
+                                                                let list_w =
+                                                                    (left_w - 36.0).max(160.0);
+                                                                for (idx, sp) in report
+                                                                    .speakers
+                                                                    .iter()
+                                                                    .take(60)
+                                                                    .enumerate()
+                                                                {
+                                                                    let frac = sp.total as f32
+                                                                        / max_sp as f32;
+                                                                    let row_w =
+                                                                        (list_w - 50.0).max(120.0);
+                                                                    ui.horizontal(|ui| {
+                                                                        ui.spacing_mut()
+                                                                            .item_spacing
+                                                                            .x = 6.0;
+                                                                        let (row_r, row_resp) = ui
+                                                                            .allocate_exact_size(
+                                                                                Vec2::new(
+                                                                                    row_w, 42.0,
+                                                                                ),
+                                                                                Sense::click(),
+                                                                            );
+                                                                        if row_resp.hovered() {
+                                                                            ui.ctx().set_cursor_icon(
+                                                                                egui::CursorIcon::PointingHand,
+                                                                            );
+                                                                            ui.painter().rect_filled(
+                                                                                row_r,
+                                                                                CornerRadius::same(
+                                                                                    RADIUS_SM,
+                                                                                ),
+                                                                                p.bg_subtle,
+                                                                            );
+                                                                        }
+                                                                        let rank_col = if idx < 3 {
+                                                                            p.accent
+                                                                        } else {
+                                                                            p.text_muted
+                                                                        };
+                                                                        ui.painter().text(
+                                                                            pos2(
+                                                                                row_r.left() + 14.0,
+                                                                                row_r.center().y,
+                                                                            ),
+                                                                            Align2::CENTER_CENTER,
+                                                                            format!("{}", idx + 1),
+                                                                            FontId::monospace(11.5),
+                                                                            rank_col,
+                                                                        );
+                                                                        let av_key = if sp.is_me
+                                                                            && !my_wxid.is_empty()
+                                                                        {
+                                                                            my_wxid.as_str()
+                                                                        } else {
+                                                                            sp.wxid.as_str()
+                                                                        };
+                                                                        let av_tex = self
+                                                                            .image_cache
+                                                                            .get_avatar(
+                                                                                av_key,
+                                                                                self.db.as_ref(),
+                                                                            );
+                                                                        let av_rect =
+                                                                            Rect::from_center_size(
+                                                                                pos2(
+                                                                                    row_r.left()
+                                                                                        + 40.0,
+                                                                                    row_r.center().y,
+                                                                                ),
+                                                                                Vec2::splat(24.0),
+                                                                            );
+                                                                        if let Some(tex) = av_tex {
+                                                                            ui.painter().image(
+                                                                                tex.id(),
+                                                                                av_rect,
+                                                                                Rect::from_min_max(
+                                                                                    pos2(0.0, 0.0),
+                                                                                    pos2(1.0, 1.0),
+                                                                                ),
+                                                                                Color32::WHITE,
+                                                                            );
+                                                                        } else {
+                                                                            ui.painter()
+                                                                                .circle_filled(
+                                                                                    av_rect
+                                                                                        .center(),
+                                                                                    12.0,
+                                                                                    p.accent_soft,
+                                                                                );
+                                                                            let ch: String = sp
+                                                                                .name
+                                                                                .chars()
+                                                                                .next()
+                                                                                .map(|c| {
+                                                                                    c.to_string()
+                                                                                })
+                                                                                .unwrap_or_else(
+                                                                                    || "友".into(),
+                                                                                );
+                                                                            ui.painter().text(
+                                                                                av_rect.center(),
+                                                                                Align2::CENTER_CENTER,
+                                                                                ch,
+                                                                                FontId::proportional(
+                                                                                    11.0,
+                                                                                ),
+                                                                                p.accent,
+                                                                            );
+                                                                        }
+                                                                        let text_left =
+                                                                            row_r.left() + 60.0;
+                                                                        let right_edge =
+                                                                            row_r.right() - 8.0;
+                                                                        let pct = if total > 0 {
+                                                                            (sp.total as f64 * 100.0
+                                                                                / total as f64)
+                                                                                .round()
+                                                                                as usize
+                                                                        } else {
+                                                                            0
+                                                                        };
+                                                                        let stat_str = format!(
+                                                                            "{} 条 ({pct}%)",
+                                                                            sp.total
+                                                                        );
+                                                                        ui.painter().text(
+                                                                            pos2(
+                                                                                right_edge,
+                                                                                row_r.top() + 13.0,
+                                                                            ),
+                                                                            Align2::RIGHT_CENTER,
+                                                                            &stat_str,
+                                                                            FontId::monospace(11.0),
+                                                                            p.accent,
+                                                                        );
+                                                                        let name_clip =
+                                                                            Rect::from_min_max(
+                                                                                pos2(
+                                                                                    text_left,
+                                                                                    row_r.top(),
+                                                                                ),
+                                                                                pos2(
+                                                                                    (right_edge
+                                                                                        - 86.0)
+                                                                                        .max(
+                                                                                            text_left
+                                                                                                + 36.0,
+                                                                                        ),
+                                                                                    row_r.top()
+                                                                                        + 26.0,
+                                                                                ),
+                                                                            );
+                                                                        ui.painter()
+                                                                            .with_clip_rect(
+                                                                                name_clip,
+                                                                            )
+                                                                            .text(
+                                                                                pos2(
+                                                                                    text_left,
+                                                                                    row_r.top()
+                                                                                        + 13.0,
+                                                                                ),
+                                                                                Align2::LEFT_CENTER,
+                                                                                &sp.name,
+                                                                                FontId::proportional(
+                                                                                    12.5,
+                                                                                ),
+                                                                                p.text_primary,
+                                                                            );
+                                                                        let bar_w =
+                                                                            (right_edge - text_left)
+                                                                                .max(40.0);
+                                                                        let bar_bg =
+                                                                            Rect::from_min_size(
+                                                                                pos2(
+                                                                                    text_left,
+                                                                                    row_r.bottom()
+                                                                                        - 9.0,
+                                                                                ),
+                                                                                Vec2::new(
+                                                                                    bar_w, 4.0,
+                                                                                ),
+                                                                            );
+                                                                        ui.painter().rect_filled(
+                                                                            bar_bg,
+                                                                            CornerRadius::same(2),
+                                                                            p.bg_app,
+                                                                        );
+                                                                        let bar_fg =
+                                                                            Rect::from_min_size(
+                                                                                bar_bg.min,
+                                                                                Vec2::new(
+                                                                                    (bar_w * frac)
+                                                                                        .max(3.0),
+                                                                                    4.0,
+                                                                                ),
+                                                                            );
+                                                                        ui.painter().rect_filled(
+                                                                            bar_fg,
+                                                                            CornerRadius::same(2),
+                                                                            if idx == 0 {
+                                                                                p.accent
+                                                                            } else {
+                                                                                p.border_strong
+                                                                            },
+                                                                        );
+                                                                        if row_resp.clicked() {
+                                                                            open_speaker_preview =
+                                                                                Some((
+                                                                                    sp.wxid.clone(),
+                                                                                    sp.name.clone(),
+                                                                                    sp.is_me,
+                                                                                ));
+                                                                        }
+                                                                        if compact_button(
+                                                                            ui, "详情",
+                                                                        )
+                                                                        .on_hover_text(format!(
+                                                                            "查看「{}」个人详细信息卡片",
+                                                                            sp.name
+                                                                        ))
+                                                                        .clicked()
+                                                                        {
+                                                                            open_speaker_detail =
+                                                                                Some((
+                                                                                    sp.wxid.clone(),
+                                                                                    sp.name.clone(),
+                                                                                    sp.is_me,
+                                                                                ));
+                                                                        }
+                                                                    });
+                                                                    ui.add_space(3.0);
+                                                                }
+                                                            });
+                                                    }
+                                                });
+                                            });
+                                    },
+                                );
+                                let total_h = right_h.max(left_res.response.rect.height());
+                                ui.allocate_rect(
+                                    Rect::from_min_size(row_top, Vec2::new(body_w, total_h)),
+                                    Sense::hover(),
+                                );
                             });
                     });
             });
+        if !self.stats_preview_open && !self.person_detail_open && self.lightbox_path.is_none() {
+            ctx.move_to_top(modal_resp.response.layer_id);
+        }
 
         if close_now {
             self.chat_stats_modal_open = false;
         } else if open_full_stats_tab {
             self.chat_stats_modal_open = false;
             self.open_conversation_stats(chat_wxid, chat_name);
+        } else if let Some((sp_wxid, sp_name, sp_is_me)) = open_speaker_detail {
+            self.open_person_detail(sp_wxid, sp_name, sp_is_me, Some((chat_wxid, chat_name)));
         } else if let Some((sp_wxid, sp_name, sp_is_me)) = open_speaker_preview {
             self.open_stats_preview(
                 StatsPreviewTarget::Speaker {
@@ -2451,13 +2966,17 @@ impl FolioApp {
 
         let screen = ctx.screen_rect();
         // Subtle dimmed backdrop
+        let preview_backdrop_alpha = if theme::is_dark() { 110 } else { 52 };
         egui::Area::new(egui::Id::new("folio_stats_preview_backdrop"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (_, bg_resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter()
-                    .rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(115));
+                ui.painter().rect_filled(
+                    screen,
+                    CornerRadius::ZERO,
+                    Color32::from_black_alpha(preview_backdrop_alpha),
+                );
                 if !opened_this_frame
                     && self.lightbox_path.is_none()
                     && !ctx.memory(|m| m.any_popup_open())
@@ -2520,7 +3039,7 @@ impl FolioApp {
             .fixed_pos(modal_pos)
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(p.bg_surface)
+                    .fill(p.bg_modal)
                     .corner_radius(CornerRadius::same(RADIUS_LG))
                     .stroke(Stroke::new(1.0_f32, p.border_strong))
                     .shadow(egui::Shadow {
@@ -3012,6 +3531,788 @@ impl FolioApp {
         }
         if close_now {
             self.stats_preview_open = false;
+        }
+    }
+
+    pub(crate) fn ui_person_detail_modal(&mut self, ctx: &egui::Context) {
+        let p = theme::palette();
+        let screen = ctx.screen_rect();
+        let opened_this_frame = self.person_detail_opened_this_frame;
+        self.person_detail_opened_this_frame = false;
+
+        let mut close_now = false;
+        if !opened_this_frame
+            && !self.stats_preview_open
+            && self.lightbox_path.is_none()
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            close_now = true;
+        }
+
+        // Soft backdrop scrim (matching other frosted modals)
+        egui::Area::new(egui::Id::new("person_detail_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (_, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter()
+                    .rect_filled(screen, 0.0, Color32::from_black_alpha(64));
+                if !opened_this_frame && resp.clicked() {
+                    close_now = true;
+                }
+            });
+
+        let modal_w = (screen.width() - 80.0).clamp(560.0, 680.0);
+        let modal_h = (screen.height() - 80.0).clamp(480.0, 740.0);
+        let modal_pos = pos2(
+            screen.center().x - modal_w * 0.5,
+            screen.center().y - modal_h * 0.5,
+        );
+
+        let mut open_preview_req: Option<(String, String, bool, Option<(String, String)>)> = None;
+        let my_wxid = self.config.my_wxid.clone();
+
+        let modal_resp = egui::Area::new(egui::Id::new("person_detail_modal"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(modal_pos)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.bg_modal)
+                    .corner_radius(CornerRadius::same(RADIUS_LG))
+                    .stroke(Stroke::new(1.0_f32, p.border_hairline))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 12],
+                        blur: 32,
+                        spread: 0,
+                        color: Color32::from_black_alpha(52),
+                    })
+                    .inner_margin(Margin::same(22))
+                    .show(ui, |ui| {
+                        let inner_w = modal_w - 44.0;
+                        ui.set_min_size(Vec2::new(inner_w, modal_h - 44.0));
+                        ui.set_max_size(Vec2::new(inner_w, modal_h - 44.0));
+
+                        if self.person_detail_loading && self.person_detail_report.is_none() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("个人详细信息")
+                                        .size(16.0)
+                                        .strong()
+                                        .color(p.text_primary),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if compact_button(ui, "关闭").clicked() {
+                                            close_now = true;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(64.0);
+                            ui.vertical_centered(|ui| {
+                                ui.spinner();
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new("正在统计个人资料、好友时间与转账红包记录…")
+                                        .size(12.5)
+                                        .color(p.text_muted),
+                                );
+                            });
+                            return;
+                        }
+
+                        let Some(report) = self.person_detail_report.clone() else {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("未能加载个人详细信息")
+                                        .size(14.0)
+                                        .color(p.text_muted),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if compact_button(ui, "关闭").clicked() {
+                                            close_now = true;
+                                        }
+                                    },
+                                );
+                            });
+                            return;
+                        };
+
+                        // ── Hero Header: Rounded Avatar + Identity + Friendship Badge + Close ──
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 14.0;
+                            let av_key = if report.is_me && !my_wxid.is_empty() {
+                                my_wxid.as_str()
+                            } else {
+                                report.wxid.as_str()
+                            };
+                            let av_tex = self.image_cache.get_avatar(av_key, self.db.as_ref());
+                            let (av_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+                            if let Some(tex) = av_tex {
+                                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                                ui.painter().add(egui::Shape::Rect(
+                                    egui::epaint::RectShape::filled(
+                                        av_rect,
+                                        CornerRadius::same(12),
+                                        Color32::WHITE,
+                                    )
+                                    .with_texture(tex.id(), uv),
+                                ));
+                            } else {
+                                ui.painter().rect_filled(
+                                    av_rect,
+                                    CornerRadius::same(12),
+                                    p.accent_soft,
+                                );
+                                let ch: String = report
+                                    .name
+                                    .chars()
+                                    .next()
+                                    .map(|c| c.to_string())
+                                    .unwrap_or_else(|| "友".into());
+                                ui.painter().text(
+                                    av_rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    ch,
+                                    FontId::proportional(22.0),
+                                    p.accent,
+                                );
+                            }
+                            ui.painter().rect_stroke(
+                                av_rect,
+                                CornerRadius::same(12),
+                                Stroke::new(1.0_f32, p.border_hairline),
+                                StrokeKind::Inside,
+                            );
+
+                            ui.vertical(|ui| {
+                                ui.set_max_width((inner_w - 136.0).max(200.0));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.label(
+                                        RichText::new(&report.name)
+                                            .size(17.5)
+                                            .strong()
+                                            .color(p.text_primary),
+                                    );
+                                    let (badge_text, badge_bg, badge_fg) = if report.is_me {
+                                        ("本人", p.accent_soft, p.accent)
+                                    } else if report.is_friend {
+                                        (
+                                            "已添加好友",
+                                            Color32::from_rgba_unmultiplied(
+                                                p.status_ok.r(),
+                                                p.status_ok.g(),
+                                                p.status_ok.b(),
+                                                28,
+                                            ),
+                                            p.status_ok,
+                                        )
+                                    } else {
+                                        ("非好友", p.bg_subtle, p.text_muted)
+                                    };
+                                    Frame::new()
+                                        .fill(badge_bg)
+                                        .corner_radius(CornerRadius::same(RADIUS_SM))
+                                        .inner_margin(Margin::symmetric(8, 2))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(badge_text)
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(badge_fg),
+                                            );
+                                        });
+                                    if self.person_detail_loading {
+                                        ui.spinner();
+                                    }
+                                });
+
+                                ui.add_space(2.0);
+                                let mut meta_parts: Vec<String> = Vec::new();
+                                if !report.alias.is_empty() && report.alias != report.wxid {
+                                    meta_parts.push(format!("微信号 {}", report.alias));
+                                } else if !report.wxid.is_empty() {
+                                    meta_parts.push(format!("ID {}", report.wxid));
+                                }
+                                if !report.nickname.is_empty() && report.nickname != report.name {
+                                    meta_parts.push(format!("昵称 {}", report.nickname));
+                                }
+                                if !report.gender.is_empty() {
+                                    meta_parts.push(report.gender.clone());
+                                }
+                                if !report.region.is_empty() {
+                                    meta_parts.push(report.region.clone());
+                                }
+                                if !meta_parts.is_empty() {
+                                    ui.label(
+                                        RichText::new(meta_parts.join("  ·  "))
+                                            .size(11.5)
+                                            .color(p.text_muted),
+                                    );
+                                }
+                                if !report.signature.is_empty() {
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(&report.signature)
+                                            .size(11.5)
+                                            .color(p.text_secondary),
+                                    );
+                                }
+                                if !report.labels.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        for lbl in report.labels.iter().take(6) {
+                                            Frame::new()
+                                                .fill(p.bg_subtle)
+                                                .corner_radius(CornerRadius::same(RADIUS_SM))
+                                                .inner_margin(Margin::symmetric(6, 1))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new(lbl)
+                                                            .size(10.5)
+                                                            .color(p.text_secondary),
+                                                    );
+                                                });
+                                        }
+                                    });
+                                }
+                            });
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::TOP),
+                                |ui| {
+                                    if compact_button(ui, "关闭").clicked() {
+                                        close_now = true;
+                                    }
+                                },
+                            );
+                        });
+
+                        ui.add_space(14.0);
+                        ui.painter().line_segment(
+                            [
+                                pos2(ui.cursor().left(), ui.cursor().top()),
+                                pos2(ui.cursor().left() + inner_w, ui.cursor().top()),
+                            ],
+                            Stroke::new(1.0_f32, p.border_hairline),
+                        );
+                        ui.add_space(12.0);
+
+                        let body_h = (ui.available_height() - 48.0).max(180.0);
+                        ScrollArea::vertical()
+                            .id_salt("person_detail_scroll")
+                            .max_height(body_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let card_w = (inner_w - 10.0).max(240.0);
+                                let card_inner_w = (card_w - 32.0).max(200.0);
+                                ui.set_min_width(card_w);
+                                ui.set_max_width(card_w);
+
+                                // Helper: 2-column info cell (vertical stack: muted label + crisp value + optional sub note)
+                                let info_cell = |ui: &mut egui::Ui,
+                                                 cell_w: f32,
+                                                 label: &str,
+                                                 value: &str,
+                                                 sub: Option<&str>,
+                                                 mono: bool| {
+                                    Frame::new()
+                                        .fill(p.bg_subtle)
+                                        .corner_radius(CornerRadius::same(RADIUS_SM))
+                                        .inner_margin(Margin::symmetric(12, 9))
+                                        .show(ui, |ui| {
+                                            ui.vertical(|ui| {
+                                                let cw = (cell_w - 24.0).max(60.0);
+                                                ui.set_min_width(cw);
+                                                ui.set_max_width(cw);
+                                                ui.label(
+                                                    RichText::new(label)
+                                                        .size(11.0)
+                                                        .color(p.text_muted),
+                                                );
+                                                ui.add_space(3.0);
+                                                let rt = RichText::new(value)
+                                                    .size(13.0)
+                                                    .strong()
+                                                    .color(p.text_primary);
+                                                ui.label(if mono { rt.monospace() } else { rt });
+                                                if let Some(note) = sub {
+                                                    ui.add_space(1.0);
+                                                    ui.label(
+                                                        RichText::new(note)
+                                                            .size(10.5)
+                                                            .color(p.text_muted),
+                                                    );
+                                                }
+                                            });
+                                        });
+                                };
+
+                                // Helper: 3-column vertical KPI tile
+                                let kpi_tile = |ui: &mut egui::Ui,
+                                                tile_w: f32,
+                                                title: &str,
+                                                val: &str,
+                                                sub: &str,
+                                                highlight: bool| {
+                                    Frame::new()
+                                        .fill(p.bg_subtle)
+                                        .corner_radius(CornerRadius::same(RADIUS_SM))
+                                        .inner_margin(Margin::symmetric(12, 10))
+                                        .show(ui, |ui| {
+                                            ui.vertical(|ui| {
+                                                let tw = (tile_w - 24.0).max(60.0);
+                                                ui.set_min_width(tw);
+                                                ui.set_max_width(tw);
+                                                ui.label(
+                                                    RichText::new(title)
+                                                        .size(11.0)
+                                                        .color(p.text_muted),
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(val)
+                                                        .size(18.5)
+                                                        .strong()
+                                                        .color(if highlight {
+                                                            p.accent
+                                                        } else {
+                                                            p.text_primary
+                                                        }),
+                                                );
+                                                ui.add_space(2.0);
+                                                ui.label(
+                                                    RichText::new(sub)
+                                                        .size(11.0)
+                                                        .color(p.text_secondary),
+                                                );
+                                            });
+                                        });
+                                };
+
+                                // ── Section 1: 关系与时间节点 (Balanced 2-column grid) ──
+                                Frame::new()
+                                    .fill(p.bg_surface)
+                                    .corner_radius(CornerRadius::same(RADIUS_MD))
+                                    .stroke(Stroke::new(1.0_f32, p.border_hairline))
+                                    .inner_margin(Margin::same(16))
+                                    .show(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_min_width(card_inner_w);
+                                            ui.set_max_width(card_inner_w);
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new("关系与时间节点")
+                                                        .size(13.0)
+                                                        .strong()
+                                                        .color(p.text_primary),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        let scope_badge = match &report.scope_chat {
+                                                            Some((_, cn)) => format!("当前会话 · {cn}"),
+                                                            None => "全局统计".to_string(),
+                                                        };
+                                                        ui.label(
+                                                            RichText::new(scope_badge)
+                                                                .size(11.0)
+                                                                .color(p.text_muted),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                            ui.add_space(10.0);
+
+                                            let col_gap = 10.0_f32;
+                                            let half_w = ((card_inner_w - col_gap) * 0.5).floor();
+
+                                            let (add_val, add_sub): (String, Option<&str>) =
+                                                if report.is_me {
+                                                    ("本人账号".to_string(), None)
+                                                } else if let Some(t) = &report.friend_add_time {
+                                                    (t.clone(), Some("来自好友验证记录"))
+                                                } else if let Some(t) = &report.private_first_time {
+                                                    (t.clone(), Some("未检出验证提示 · 最早私聊"))
+                                                } else {
+                                                    ("未检出".to_string(), Some("本地无私聊记录"))
+                                                };
+
+                                            let first_str = if report.first_speak_time.is_empty() {
+                                                "—"
+                                            } else {
+                                                &report.first_speak_time
+                                            };
+                                            let last_str = if report.last_speak_time.is_empty() {
+                                                "—"
+                                            } else {
+                                                &report.last_speak_time
+                                            };
+
+                                            // Row 1
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = col_gap;
+                                                info_cell(
+                                                    ui,
+                                                    half_w,
+                                                    if report.is_me {
+                                                        "账号身份"
+                                                    } else {
+                                                        "添加好友时间"
+                                                    },
+                                                    &add_val,
+                                                    add_sub,
+                                                    !report.is_me
+                                                        && (report.friend_add_time.is_some()
+                                                            || report.private_first_time.is_some()),
+                                                );
+
+                                                if report.is_group_scope {
+                                                    let (join_val, join_sub): (
+                                                        String,
+                                                        Option<&str>,
+                                                    ) = if let Some(t) = &report.group_join_time {
+                                                        (t.clone(), Some("来自入群系统提示"))
+                                                    } else if !report.first_speak_time.is_empty() {
+                                                        (
+                                                            report.first_speak_time.clone(),
+                                                            Some("未检出入群提示 · 回退首次发言"),
+                                                        )
+                                                    } else {
+                                                        (
+                                                            "未检出".to_string(),
+                                                            Some("本地无记录"),
+                                                        )
+                                                    };
+                                                    info_cell(
+                                                        ui,
+                                                        half_w,
+                                                        "进群时间",
+                                                        &join_val,
+                                                        join_sub,
+                                                        report.group_join_time.is_some()
+                                                            || !report.first_speak_time.is_empty(),
+                                                    );
+                                                } else {
+                                                    let fr_val = if report.is_me {
+                                                        "本人"
+                                                    } else if report.is_friend {
+                                                        "已添加好友"
+                                                    } else {
+                                                        "非好友"
+                                                    };
+                                                    let fr_sub = if report.is_me {
+                                                        None
+                                                    } else if report.is_friend {
+                                                        Some("通讯录好友")
+                                                    } else {
+                                                        Some("仅群聊成员或已删除")
+                                                    };
+                                                    info_cell(
+                                                        ui, half_w, "好友状态", fr_val, fr_sub,
+                                                        false,
+                                                    );
+                                                }
+                                            });
+
+                                            ui.add_space(8.0);
+
+                                            // Row 2: First & Last speak time
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = col_gap;
+                                                info_cell(
+                                                    ui,
+                                                    half_w,
+                                                    "首次发言时间",
+                                                    first_str,
+                                                    None,
+                                                    !report.first_speak_time.is_empty(),
+                                                );
+                                                info_cell(
+                                                    ui,
+                                                    half_w,
+                                                    "最后发言时间",
+                                                    last_str,
+                                                    None,
+                                                    !report.last_speak_time.is_empty(),
+                                                );
+                                            });
+                                        });
+                                    });
+
+                                ui.add_space(12.0);
+
+                                // ── Section 2: 转账与红包 (3 equal-width vertical KPI tiles) ──
+                                Frame::new()
+                                    .fill(p.bg_surface)
+                                    .corner_radius(CornerRadius::same(RADIUS_MD))
+                                    .stroke(Stroke::new(1.0_f32, p.border_hairline))
+                                    .inner_margin(Margin::same(16))
+                                    .show(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_min_width(card_inner_w);
+                                            ui.set_max_width(card_inner_w);
+                                            ui.label(
+                                                RichText::new("转账与红包记录")
+                                                    .size(13.0)
+                                                    .strong()
+                                                    .color(p.text_primary),
+                                            );
+                                            ui.add_space(10.0);
+
+                                            let gap = 10.0_f32;
+                                            let tile_w = ((card_inner_w - gap * 2.0) / 3.0).floor();
+                                            let sent_title = if report.is_me {
+                                                "我发出的转账"
+                                            } else {
+                                                "我向TA转账"
+                                            };
+                                            let recv_title = if report.is_me {
+                                                "收到的转账"
+                                            } else {
+                                                "TA向我转账"
+                                            };
+                                            let total_hb = report.red_envelope_sent_count
+                                                + report.red_envelope_recv_count;
+
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = gap;
+                                                kpi_tile(
+                                                    ui,
+                                                    tile_w,
+                                                    sent_title,
+                                                    &format!("¥{:.2}", report.transfer_sent_amount),
+                                                    &format!("共 {} 笔", report.transfer_sent_count),
+                                                    report.transfer_sent_count > 0,
+                                                );
+                                                kpi_tile(
+                                                    ui,
+                                                    tile_w,
+                                                    recv_title,
+                                                    &format!("¥{:.2}", report.transfer_recv_amount),
+                                                    &format!("共 {} 笔", report.transfer_recv_count),
+                                                    report.transfer_recv_count > 0,
+                                                );
+                                                kpi_tile(
+                                                    ui,
+                                                    tile_w,
+                                                    "红包个数",
+                                                    &format!("{total_hb} 个"),
+                                                    &format!(
+                                                        "我发 {} · TA发 {}",
+                                                        report.red_envelope_sent_count,
+                                                        report.red_envelope_recv_count
+                                                    ),
+                                                    total_hb > 0,
+                                                );
+                                            });
+                                        });
+                                    });
+
+                                ui.add_space(12.0);
+
+                                // ── Section 3: 发言统计 (3 vertical KPI tiles + type breakdown + top chats) ──
+                                Frame::new()
+                                    .fill(p.bg_surface)
+                                    .corner_radius(CornerRadius::same(RADIUS_MD))
+                                    .stroke(Stroke::new(1.0_f32, p.border_hairline))
+                                    .inner_margin(Margin::same(16))
+                                    .show(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_min_width(card_inner_w);
+                                            ui.set_max_width(card_inner_w);
+                                            ui.label(
+                                                RichText::new("发言统计")
+                                                    .size(13.0)
+                                                    .strong()
+                                                    .color(p.text_primary),
+                                            );
+                                            ui.add_space(10.0);
+
+                                            let gap = 10.0_f32;
+                                            let tile_w = ((card_inner_w - gap * 2.0) / 3.0).floor();
+                                            let avg = if report.active_days > 0 {
+                                                report.total_messages as f64
+                                                    / report.active_days as f64
+                                            } else {
+                                                0.0
+                                            };
+
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = gap;
+                                                kpi_tile(
+                                                    ui,
+                                                    tile_w,
+                                                    "发言总数",
+                                                    &format!("{} 条", report.total_messages),
+                                                    &format!("日均 {:.1} 条", avg),
+                                                    false,
+                                                );
+                                                kpi_tile(
+                                                    ui,
+                                                    tile_w,
+                                                    "文本总字数",
+                                                    &format_compact_num(report.total_chars),
+                                                    &format!("文本/引用 {} 条", report.text_count),
+                                                    false,
+                                                );
+                                                kpi_tile(
+                                                    ui,
+                                                    tile_w,
+                                                    "活跃天数",
+                                                    &format!("{} 天", report.active_days),
+                                                    "有发言记录的自然日",
+                                                    false,
+                                                );
+                                            });
+
+                                            ui.add_space(12.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                                let breakdown = [
+                                                    ("文本", report.text_count),
+                                                    ("图片", report.image_count),
+                                                    ("表情包", report.emoji_count),
+                                                    ("语音", report.audio_count),
+                                                    ("视频", report.video_count),
+                                                    ("文件", report.file_count),
+                                                    ("链接/笔记", report.link_count),
+                                                    ("拍一拍", report.pat_count),
+                                                ];
+                                                for (lbl, cnt) in breakdown {
+                                                    Frame::new()
+                                                        .fill(if cnt > 0 {
+                                                            p.accent_soft
+                                                        } else {
+                                                            p.bg_subtle
+                                                        })
+                                                        .corner_radius(CornerRadius::same(RADIUS_SM))
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            if cnt > 0 {
+                                                                Color32::from_rgba_unmultiplied(
+                                                                    p.accent.r(),
+                                                                    p.accent.g(),
+                                                                    p.accent.b(),
+                                                                    45,
+                                                                )
+                                                            } else {
+                                                                p.border_hairline
+                                                            },
+                                                        ))
+                                                        .inner_margin(Margin::symmetric(9, 4))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new(format!("{lbl}  {cnt}"))
+                                                                    .size(11.5)
+                                                                    .color(if cnt > 0 {
+                                                                        p.accent
+                                                                    } else {
+                                                                        p.text_muted
+                                                                    }),
+                                                            );
+                                                        });
+                                                }
+                                            });
+
+                                            if report.scope_chat.is_none()
+                                                && !report.top_chats.is_empty()
+                                            {
+                                                ui.add_space(12.0);
+                                                ui.label(
+                                                    RichText::new("最常活跃会话")
+                                                        .size(12.0)
+                                                        .strong()
+                                                        .color(p.text_secondary),
+                                                );
+                                                ui.add_space(6.0);
+                                                for (idx, (_, cname, cnt)) in
+                                                    report.top_chats.iter().enumerate()
+                                                {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(format!("{}.", idx + 1))
+                                                                .size(11.5)
+                                                                .monospace()
+                                                                .color(p.text_muted),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(cname)
+                                                                .size(12.0)
+                                                                .color(p.text_primary),
+                                                        );
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                ui.label(
+                                                                    RichText::new(format!(
+                                                                        "{cnt} 条"
+                                                                    ))
+                                                                    .size(11.5)
+                                                                    .monospace()
+                                                                    .color(p.accent),
+                                                                );
+                                                            },
+                                                        );
+                                                    });
+                                                    ui.add_space(2.0);
+                                                }
+                                            }
+                                        });
+                                    });
+                            });
+
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("按 Esc 或点击空白处关闭")
+                                    .size(11.0)
+                                    .color(p.text_muted),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if primary_button(ui, "查看TA的发言记录", true).clicked() {
+                                        open_preview_req = Some((
+                                            report.wxid.clone(),
+                                            report.name.clone(),
+                                            report.is_me,
+                                            report.scope_chat.clone(),
+                                        ));
+                                    }
+                                },
+                            );
+                        });
+                    });
+            });
+
+        if !self.stats_preview_open && self.lightbox_path.is_none() {
+            ctx.move_to_top(modal_resp.response.layer_id);
+        }
+
+        if let Some((wxid, name, is_me, scope_chat)) = open_preview_req {
+            self.person_detail_open = false;
+            self.open_stats_preview(
+                StatsPreviewTarget::Speaker {
+                    wxid,
+                    name,
+                    is_me,
+                    scope_chat,
+                },
+                StatsTypeFilter::All,
+            );
+        } else if close_now {
+            self.person_detail_open = false;
         }
     }
 }

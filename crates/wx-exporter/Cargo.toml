@@ -6,9 +6,11 @@ license.workspace = true
 
 [dependencies]
 chrono.workspace = true
+rayon.workspace = true
 rust_xlsxwriter.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 wx-core = { path = "../wx-core" }
+wx-decrypt = { path = "../wx-decrypt" }
 wx-media = { path = "../wx-media" }
 zip.workspace = true

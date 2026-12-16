@@ -45,15 +45,16 @@ pub(crate) fn fuzzy_contains(haystack: &str, query: &str) -> bool {
 }
 
 /// Compact rounded-square avatar (real WeChat avatar or clean monogram fallback).
+/// Returns the `Response` so callers can attach click actions (e.g. opening the person detail card).
 pub(crate) fn paint_small_avatar(
     ui: &mut egui::Ui,
     size: f32,
     avatar_id: Option<egui::TextureId>,
     display_name: &str,
     is_me: bool,
-) {
+) -> egui::Response {
     let p = theme::palette();
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let radius = (size * 0.24).clamp(4.0, 8.0) as u8;
     if let Some(tex_id) = avatar_id {
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -79,6 +80,16 @@ pub(crate) fn paint_small_avatar(
             fg,
         );
     }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(radius),
+            Stroke::new(1.5_f32, p.accent),
+            StrokeKind::Inside,
+        );
+    }
+    resp
 }
 
 /// Clean section divider header inside the global search dropdown.
@@ -166,70 +177,6 @@ pub(crate) fn dropdown_secondary_button(ui: &mut egui::Ui, label: &str, open: bo
         if open { p.accent } else { p.text_secondary },
     );
     resp
-}
-
-/// Compact one-click format row inside the single-conversation export dropdown menu.
-pub(crate) fn export_menu_row(
-    ui: &mut egui::Ui,
-    width: f32,
-    fmt: ExportFormatChoice,
-    enabled: bool,
-) -> bool {
-    let p = theme::palette();
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 38.0), sense);
-    if enabled && resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(RADIUS_MD), p.bg_app);
-    }
-
-    let badge_rect = Rect::from_center_size(
-        pos2(rect.left() + 26.0, rect.center().y),
-        Vec2::new(40.0, 22.0),
-    );
-    ui.painter().rect_filled(
-        badge_rect,
-        CornerRadius::same(RADIUS_SM),
-        if enabled && resp.hovered() {
-            p.accent
-        } else {
-            p.accent_soft
-        },
-    );
-    ui.painter().text(
-        badge_rect.center(),
-        Align2::CENTER_CENTER,
-        fmt.badge(),
-        FontId::monospace(10.0),
-        if enabled && resp.hovered() {
-            Color32::WHITE
-        } else {
-            p.accent
-        },
-    );
-
-    let (title, desc) = fmt.short_title();
-    let text_x = badge_rect.right() + 10.0;
-    let text_clip = Rect::from_min_max(
-        pos2(text_x, rect.top() + 2.0),
-        pos2((rect.right() - 8.0).max(text_x + 40.0), rect.bottom() - 2.0),
-    );
-    ui.painter().with_clip_rect(text_clip).text(
-        pos2(text_x, rect.top() + 13.0),
-        Align2::LEFT_CENTER,
-        title,
-        FontId::proportional(12.5),
-        if enabled { p.text_primary } else { p.text_muted },
-    );
-    ui.painter().with_clip_rect(text_clip).text(
-        pos2(text_x, rect.top() + 27.0),
-        Align2::LEFT_CENTER,
-        desc,
-        FontId::proportional(10.5),
-        p.text_muted,
-    );
-
-    enabled && resp.clicked()
 }
 
 /// Auto-measured filter pill using real font galley width so text NEVER overflows the pill.
@@ -1218,6 +1165,34 @@ pub(crate) fn contact_row(
     indented: bool,
     highlight_query: &str,
 ) -> bool {
+    contact_row_ex(
+        ui,
+        width,
+        c,
+        selected,
+        avatar_id,
+        last_ts,
+        preview,
+        indented,
+        highlight_query,
+    )
+    .0
+}
+
+/// Variant of `contact_row` returning `(row_selected, avatar_clicked)`.
+/// Clicking directly on a non-group contact's avatar opens their personal detail card.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn contact_row_ex(
+    ui: &mut egui::Ui,
+    width: f32,
+    c: &Contact,
+    selected: bool,
+    avatar_id: Option<egui::TextureId>,
+    last_ts: i64,
+    preview: &str,
+    indented: bool,
+    highlight_query: &str,
+) -> (bool, bool) {
     let p = theme::palette();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 54.0), Sense::click());
     let bg = if selected {
@@ -1234,8 +1209,14 @@ pub(crate) fn contact_row(
 
     let indent = if indented { 12.0 } else { 0.0 };
     let av_center = pos2(rect.left() + 26.0 + indent, rect.center().y);
+    let av_rect = Rect::from_center_size(av_center, Vec2::splat(34.0));
+    let av_clickable = !c.is_chatroom() && !c.is_public();
+    let av_hovered = av_clickable
+        && resp
+            .hover_pos()
+            .is_some_and(|hp| av_rect.expand(2.0).contains(hp));
+
     if let Some(tex_id) = avatar_id {
-        let av_rect = Rect::from_center_size(av_center, Vec2::splat(34.0));
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         ui.painter().add(egui::Shape::Rect(
             egui::epaint::RectShape::filled(av_rect, CornerRadius::same(8), Color32::WHITE)
@@ -1258,6 +1239,15 @@ pub(crate) fn contact_row(
             initial,
             FontId::proportional(13.5),
             av_text,
+        );
+    }
+    if av_hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_stroke(
+            av_rect,
+            CornerRadius::same(8),
+            Stroke::new(1.6_f32, p.accent),
+            StrokeKind::Inside,
         );
     }
 
@@ -1313,7 +1303,13 @@ pub(crate) fn contact_row(
         );
     }
 
-    resp.clicked()
+    let clicked = resp.clicked();
+    let av_clicked = clicked
+        && av_clickable
+        && resp
+            .interact_pointer_pos()
+            .is_some_and(|pt| av_rect.expand(2.0).contains(pt));
+    (clicked && !av_clicked, av_clicked)
 }
 
 pub(crate) fn form_input_width(page_w: f32, with_browse_btn: bool) -> f32 {

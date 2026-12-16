@@ -60,11 +60,19 @@ pub fn export_all_contacts(
     options: &ExportOptions,
 ) -> Result<Vec<PathBuf>> {
     let contacts = db.get_contacts()?;
+    let total = contacts.len().max(1);
     let mut outputs = Vec::new();
-    for c in contacts {
+    for (idx, c) in contacts.into_iter().enumerate() {
         if options.is_cancelled() {
             break;
         }
+        let cname = c.display_name().to_string();
+        options.report_progress(
+            idx,
+            total,
+            idx as f32 / total as f32,
+            format!("正在读取 [{}/{}] {cname}…", idx + 1, total),
+        );
         let msgs = db.get_messages(&c.wxid, options.time_range)?;
         if msgs.is_empty() {
             continue;
@@ -72,14 +80,27 @@ pub fn export_all_contacts(
         let mut sub_opts = options.clone();
         sub_opts.output_dir = options
             .output_dir
-            .join(sanitize_filename(c.display_name()));
+            .join(sanitize_filename(&cname));
         if c.is_chatroom() {
             sub_opts.group_members = db.get_chatroom_members(&c.wxid).unwrap_or_default();
+        }
+        if let Some(parent_cb) = options.progress.clone() {
+            let cname_cb = cname.clone();
+            sub_opts.progress = Some(std::sync::Arc::new(move |sub| {
+                let overall = ((idx as f32) + sub.fraction.clamp(0.0, 1.0)) / (total as f32);
+                parent_cb(crate::ExportProgress {
+                    current: idx + 1,
+                    total,
+                    fraction: overall.clamp(0.0, 1.0),
+                    stage: format!("正在备份 [{}/{}] {cname_cb} · {}", idx + 1, total, sub.stage),
+                });
+            }));
         }
         if let Ok(p) = export_messages(format, &c, &msgs, &sub_opts) {
             outputs.push(p);
         }
     }
+    options.report_progress(total, total, 1.0, "全部联系人备份完成");
     Ok(outputs)
 }
 

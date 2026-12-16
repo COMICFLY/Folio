@@ -50,17 +50,21 @@ pub fn html_file_to_pdf(html_path: &Path, pdf_path: &Path) -> bool {
             .replace('\\', "/")
     );
     let pdf_arg = format!("--print-to-pdf={}", pdf_path.display());
-    Command::new(browser)
-        .args([
-            "--headless=new",
-            "--disable-gpu",
-            "--no-pdf-header-footer",
-            &pdf_arg,
-            &file_url,
-        ])
-        .status()
-        .is_ok_and(|s| s.success())
-        && pdf_path.exists()
+    let mut cmd = Command::new(browser);
+    cmd.args([
+        "--headless=new",
+        "--disable-gpu",
+        "--allow-file-access-from-files",
+        "--no-pdf-header-footer",
+        &pdf_arg,
+        &file_url,
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.status().is_ok_and(|s| s.success()) && pdf_path.exists()
 }
 
 impl Exporter for PdfExporter {

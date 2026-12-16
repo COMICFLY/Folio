@@ -903,13 +903,59 @@ pub fn render_message_card_highlighted(
                 action.toggle_voice = Some((m.server_id, m.talker_id.ends_with("@openim")));
             }
         }
-        MessagePayload::Emoji { description, .. } => {
-            let text = if description.is_empty() {
-                "[表情]".to_string()
-            } else {
-                format!("[表情:{}]", truncate_chars(description, 24))
-            };
-            text_bubble(ui, m.is_sender, max_bubble_w, &text, resources_dir, cache);
+        MessagePayload::Emoji {
+            url,
+            thumb_url,
+            md5,
+            description,
+        } => {
+            let clip = ui.clip_rect();
+            let cy = ui.cursor().top();
+            let near_view = cy >= clip.top() - 600.0 && cy <= clip.bottom() + 600.0;
+            let status = cache.get_sticker(
+                ui.ctx(),
+                wx_dir,
+                md5,
+                url,
+                thumb_url,
+                db,
+                near_view,
+            );
+            match status {
+                ImageStatus::Ready(tex) => {
+                    let [tw, th] = tex.size();
+                    let lim = max_bubble_w.min(128.0);
+                    let (dw, dh) = fit_dimensions(tw as f32, th as f32, lim, 128.0);
+                    let resp = ui.add(
+                        egui::Image::new((tex.id(), Vec2::new(dw, dh)))
+                            .corner_radius(CornerRadius::same(6)),
+                    );
+                    if !description.is_empty() {
+                        resp.on_hover_text(description);
+                    }
+                }
+                ImageStatus::Loading => {
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::new(88.0, 88.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(8), p.bg_subtle);
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        "表情加载中…",
+                        FontId::proportional(11.0),
+                        p.text_muted,
+                    );
+                }
+                ImageStatus::Missing => {
+                    let text = if description.is_empty() {
+                        "[表情]".to_string()
+                    } else {
+                        format!("[表情:{}]", truncate_chars(description, 24))
+                    };
+                    text_bubble(ui, m.is_sender, max_bubble_w, &text, resources_dir, cache);
+                }
+            }
         }
         MessagePayload::Voip {
             display_content,

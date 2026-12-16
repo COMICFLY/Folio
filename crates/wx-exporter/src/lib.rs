@@ -4,15 +4,19 @@ pub mod docx;
 pub mod html;
 pub mod json;
 pub mod markdown;
+pub mod media;
 pub mod pdf;
 pub mod pyq;
 pub mod txt;
 pub mod xlsx;
 
+pub use media::{ExportedMedia, MediaExportContext, MediaExportOptions};
+
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use wx_core::{Contact, Message, MessageType, Result, TimeRange};
+use wx_core::{Contact, DataBaseBackend, Message, MessageType, Result, TimeRange};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormat {
@@ -27,7 +31,26 @@ pub enum ExportFormat {
     Pdf,
 }
 
+impl ExportFormat {
+    /// Returns `true` for formats that can embed or link companion media files
+    /// (HTML, PDF, Markdown, DOCX, JSON). Pure text/table formats always emit text placeholders.
+    pub fn supports_media(self) -> bool {
+        matches!(
+            self,
+            Self::Html | Self::Pdf | Self::Markdown | Self::Docx | Self::Json
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
+pub struct ExportProgress {
+    pub current: usize,
+    pub total: usize,
+    pub fraction: f32,
+    pub stage: String,
+}
+
+#[derive(Clone)]
 pub struct ExportOptions {
     pub output_dir: PathBuf,
     pub message_types: Option<Vec<MessageType>>,
@@ -37,6 +60,22 @@ pub struct ExportOptions {
     pub group_members: Vec<Contact>,
     pub msg_num_per_chunk: usize,
     pub cancel_flag: Option<Arc<AtomicBool>>,
+    pub media: MediaExportOptions,
+    pub db: Option<Arc<dyn DataBaseBackend>>,
+    pub progress: Option<Arc<dyn Fn(ExportProgress) + Send + Sync>>,
+}
+
+impl fmt::Debug for ExportOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExportOptions")
+            .field("output_dir", &self.output_dir)
+            .field("message_types", &self.message_types)
+            .field("time_range", &self.time_range)
+            .field("msg_num_per_chunk", &self.msg_num_per_chunk)
+            .field("media", &self.media)
+            .field("has_db", &self.db.is_some())
+            .finish()
+    }
 }
 
 impl Default for ExportOptions {
@@ -50,11 +89,31 @@ impl Default for ExportOptions {
             group_members: Vec::new(),
             msg_num_per_chunk: 5000,
             cancel_flag: None,
+            media: MediaExportOptions::default(),
+            db: None,
+            progress: None,
         }
     }
 }
 
 impl ExportOptions {
+    pub fn report_progress(
+        &self,
+        current: usize,
+        total: usize,
+        fraction: f32,
+        stage: impl Into<String>,
+    ) {
+        if let Some(cb) = &self.progress {
+            cb(ExportProgress {
+                current,
+                total,
+                fraction: fraction.clamp(0.0, 1.0),
+                stage: stage.into(),
+            });
+        }
+    }
+
     pub fn should_include(&self, msg: &Message) -> bool {
         if let Some(tr) = self.time_range
             && !tr.contains(msg.timestamp)
@@ -212,6 +271,91 @@ mod tests {
         assert!(raw_csv.contains("https://example.com"));
         assert_eq!(MessageType::from_label(MessageType::LinkMessage.zh_name()), MessageType::LinkMessage);
         assert_eq!(MessageType::from_label(MessageType::Pat.zh_name()), MessageType::Pat);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn media_export_respects_selection_and_placeholder_fallback() {
+        let dir = std::env::temp_dir().join("folio_media_export_opt_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Minimal valid 1x1 PNG
+        let png_bytes: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let src_img = dir.join("sample.png");
+        std::fs::write(&src_img, png_bytes).unwrap();
+
+        let contact = Contact {
+            wxid: "wxid_media".into(),
+            nickname: "MediaTest".into(),
+            ..Default::default()
+        };
+        let msgs = vec![Message {
+            local_id: 1,
+            server_id: 42,
+            sort_seq: 1,
+            timestamp: 1700000000,
+            str_time: "2023-11-15 06:13:20".into(),
+            msg_type: MessageType::Image,
+            talker_id: "wxid_media".into(),
+            is_sender: false,
+            sender_id: "wxid_media".into(),
+            display_name: "MediaTest".into(),
+            avatar_src: String::new(),
+            status: 0,
+            payload: MessagePayload::Image {
+                path: src_img.display().to_string(),
+                thumb_path: String::new(),
+                md5: String::new(),
+            },
+            xml_content: String::new(),
+        }];
+
+        // Case 1: Default (all media enabled) -> exports image & embeds in HTML/MD/JSON/DOCX
+        let out_keep = dir.join("keep");
+        let opts_keep = ExportOptions {
+            output_dir: out_keep.clone(),
+            ..Default::default()
+        };
+        let html_p = export_messages(ExportFormat::Html, &contact, &msgs, &opts_keep).unwrap();
+        let html_txt = std::fs::read_to_string(&html_p).unwrap();
+        assert!(html_txt.contains("<img class=\"chat-img\" src=\"MediaTest_media/img_1700000000_42.png\""));
+        assert!(out_keep.join("MediaTest_media/img_1700000000_42.png").exists());
+
+        let md_p = export_messages(ExportFormat::Markdown, &contact, &msgs, &opts_keep).unwrap();
+        let md_txt = std::fs::read_to_string(&md_p).unwrap();
+        assert!(md_txt.contains("![图片](MediaTest_media/img_1700000000_42.png)"));
+
+        let json_p = export_messages(ExportFormat::Json, &contact, &msgs, &opts_keep).unwrap();
+        let json_txt = std::fs::read_to_string(&json_p).unwrap();
+        assert!(json_txt.contains("MediaTest_media/img_1700000000_42.png"));
+
+        let docx_p = export_messages(ExportFormat::Docx, &contact, &msgs, &opts_keep).unwrap();
+        assert!(docx_p.exists());
+
+        // Case 2: Images disabled -> placeholder `[图片]`, no `_media` dir created
+        let out_ph = dir.join("placeholder");
+        let mut opts_ph = ExportOptions {
+            output_dir: out_ph.clone(),
+            ..Default::default()
+        };
+        opts_ph.media.images = false;
+        let html_ph = export_messages(ExportFormat::Html, &contact, &msgs, &opts_ph).unwrap();
+        let html_ph_txt = std::fs::read_to_string(&html_ph).unwrap();
+        assert!(html_ph_txt.contains("[图片]"));
+        assert!(!html_ph_txt.contains("<img"));
+        assert!(!out_ph.join("MediaTest_media").exists());
+
+        let json_ph = export_messages(ExportFormat::Json, &contact, &msgs, &opts_ph).unwrap();
+        let json_ph_txt = std::fs::read_to_string(&json_ph).unwrap();
+        assert!(!json_ph_txt.contains("sample.png"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

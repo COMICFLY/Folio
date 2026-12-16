@@ -28,10 +28,32 @@ enum DecodeReq {
     },
 }
 
+enum RemoteReq {
+    Sticker {
+        cache_key: String,
+        md5: String,
+        url: String,
+        thumb_url: String,
+        wx_dir: String,
+        db: Option<Arc<dyn DataBaseBackend>>,
+    },
+    AvatarUrl {
+        cache_key: String,
+        wxid: String,
+        urls: Vec<String>,
+    },
+}
+
 struct DecodeResp {
     cache_key: String,
     is_avatar: bool,
     image: Option<ColorImage>,
+    sticker_frames: Option<Vec<(ColorImage, f32)>>,
+}
+
+struct StickerEntry {
+    frames: Vec<(TextureHandle, f32)>,
+    total_duration: f32,
 }
 
 struct LruPool {
@@ -79,19 +101,25 @@ impl LruPool {
 pub struct ImageCache {
     avatars: LruPool,
     images: LruPool,
+    stickers: HashMap<String, (StickerEntry, u64)>,
+    sticker_clock: u64,
     emojis: HashMap<String, TextureHandle>,
     emoji_index: Option<HashMap<String, PathBuf>>,
     hardlink_cache: HashMap<String, Option<PathBuf>>,
     pending: HashSet<String>,
     missing: HashSet<String>,
     req_tx: Sender<DecodeReq>,
+    remote_tx: Sender<RemoteReq>,
     resp_rx: Receiver<DecodeResp>,
 }
 
 impl ImageCache {
     pub fn new() -> Self {
         let (req_tx, req_rx) = mpsc::channel::<DecodeReq>();
+        let (remote_tx, remote_rx) = mpsc::channel::<RemoteReq>();
         let (resp_tx, resp_rx) = mpsc::channel::<DecodeResp>();
+        let remote_resp_tx = resp_tx.clone();
+        let local_to_remote_tx = remote_tx.clone();
 
         std::thread::spawn(move || {
             while let Ok(req) = req_rx.recv() {
@@ -105,22 +133,114 @@ impl ImageCache {
                         cache_key,
                         is_avatar: false,
                         image: decode_image_file(&path, xor_hint, max_dim),
+                        sticker_frames: None,
                     },
                     DecodeReq::Avatar {
                         cache_key,
                         wxid,
                         db,
-                    } => DecodeResp {
-                        cache_key,
-                        is_avatar: true,
-                        image: db
+                    } => {
+                        let local_img = db
                             .get_avatar_buffer(&wxid)
                             .ok()
                             .flatten()
-                            .and_then(|bytes| decode_raw_image(&bytes, 80)),
-                    },
+                            .and_then(|bytes| decode_raw_image(&bytes, 80))
+                            .or_else(|| {
+                                let cp = avatar_disk_cache_path(&wxid)?;
+                                let bytes = std::fs::read(cp).ok()?;
+                                decode_raw_image(&bytes, 80)
+                            });
+                        if local_img.is_none()
+                            && let Ok(Some(contact)) = db.get_contact_by_username(&wxid)
+                        {
+                            let mut urls = Vec::new();
+                            for raw in [&contact.small_head_img_url, &contact.big_head_img_url] {
+                                let u = raw.trim().replace("&amp;", "&");
+                                if (u.starts_with("http://") || u.starts_with("https://"))
+                                    && !urls.contains(&u)
+                                {
+                                    urls.push(u);
+                                }
+                            }
+                            if !urls.is_empty()
+                                && local_to_remote_tx
+                                    .send(RemoteReq::AvatarUrl {
+                                        cache_key: cache_key.clone(),
+                                        wxid,
+                                        urls,
+                                    })
+                                    .is_ok()
+                            {
+                                continue;
+                            }
+                        }
+                        DecodeResp {
+                            cache_key,
+                            is_avatar: true,
+                            image: local_img,
+                            sticker_frames: None,
+                        }
+                    }
                 };
                 if resp_tx.send(resp).is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Dedicated remote worker so CDN fetches (stickers & avatar URLs) never block local images.
+        std::thread::spawn(move || {
+            while let Ok(req) = remote_rx.recv() {
+                let resp = match req {
+                    RemoteReq::Sticker {
+                        cache_key,
+                        md5,
+                        url,
+                        thumb_url,
+                        wx_dir,
+                        db,
+                    } => DecodeResp {
+                        cache_key,
+                        is_avatar: false,
+                        image: None,
+                        sticker_frames: load_sticker_frames(
+                            &wx_dir,
+                            &md5,
+                            &url,
+                            &thumb_url,
+                            db.as_ref(),
+                        ),
+                    },
+                    RemoteReq::AvatarUrl {
+                        cache_key,
+                        wxid,
+                        urls,
+                    } => {
+                        let mut decoded = None;
+                        let cache_path = avatar_disk_cache_path(&wxid);
+                        for u in urls {
+                            if let Some(bytes) = fetch_remote_bytes(&u)
+                                && let Some(img) = decode_raw_image(&bytes, 80)
+                            {
+                                if let Some(ref cp) = cache_path {
+                                    if let Some(parent) = cp.parent() {
+                                        let _ = std::fs::create_dir_all(parent);
+                                    }
+                                    let _ = std::fs::write(cp, &bytes);
+                                }
+                                decoded = Some(img);
+                                break;
+                            }
+                        }
+                        DecodeResp {
+                            cache_key,
+                            is_avatar: true,
+                            image: decoded,
+                            sticker_frames: None,
+                        }
+                    }
+                };
+                if remote_resp_tx.send(resp).is_err() {
                     break;
                 }
             }
@@ -129,12 +249,15 @@ impl ImageCache {
         Self {
             avatars: LruPool::new(512),
             images: LruPool::new(256),
+            stickers: HashMap::new(),
+            sticker_clock: 0,
             emojis: HashMap::new(),
             emoji_index: None,
             hardlink_cache: HashMap::new(),
             pending: HashSet::new(),
             missing: HashSet::new(),
             req_tx,
+            remote_tx,
             resp_rx,
         }
     }
@@ -214,7 +337,41 @@ impl ImageCache {
         while let Ok(resp) = self.resp_rx.try_recv() {
             self.pending.remove(&resp.cache_key);
             updated = true;
-            if let Some(color_img) = resp.image {
+            if let Some(frames) = resp.sticker_frames {
+                if frames.is_empty() {
+                    self.missing.insert(resp.cache_key);
+                } else {
+                    let mut tex_frames = Vec::with_capacity(frames.len());
+                    let mut total_dur = 0.0_f32;
+                    for (fi, (color_img, delay)) in frames.into_iter().enumerate() {
+                        let name = format!("{}#f{fi}", resp.cache_key);
+                        let handle = ctx.load_texture(name, color_img, TextureOptions::LINEAR);
+                        total_dur += delay;
+                        tex_frames.push((handle, delay));
+                    }
+                    self.sticker_clock += 1;
+                    if self.stickers.len() >= 96
+                        && !self.stickers.contains_key(&resp.cache_key)
+                        && let Some(oldest) = self
+                            .stickers
+                            .iter()
+                            .min_by_key(|(_, (_, ts))| *ts)
+                            .map(|(k, _)| k.clone())
+                    {
+                        self.stickers.remove(&oldest);
+                    }
+                    self.stickers.insert(
+                        resp.cache_key,
+                        (
+                            StickerEntry {
+                                frames: tex_frames,
+                                total_duration: total_dur,
+                            },
+                            self.sticker_clock,
+                        ),
+                    );
+                }
+            } else if let Some(color_img) = resp.image {
                 let handle =
                     ctx.load_texture(&resp.cache_key, color_img, TextureOptions::LINEAR);
                 if resp.is_avatar {
@@ -227,6 +384,72 @@ impl ImageCache {
             }
         }
         updated
+    }
+
+    /// Fetch or enqueue a sticker / animated emoji (supports local cache, disk cache, remote CDN,
+    /// and multi-frame GIF playback).
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_sticker(
+        &mut self,
+        ctx: &egui::Context,
+        wx_dir: &str,
+        md5: &str,
+        url: &str,
+        thumb_url: &str,
+        db: Option<&Arc<dyn DataBaseBackend>>,
+        near_view: bool,
+    ) -> ImageStatus<'_> {
+        let key = if !md5.is_empty() {
+            format!("sticker:{md5}")
+        } else if !url.is_empty() {
+            format!("sticker_u:{url}")
+        } else if !thumb_url.is_empty() {
+            format!("sticker_t:{thumb_url}")
+        } else {
+            return ImageStatus::Missing;
+        };
+
+        if self.stickers.contains_key(&key) {
+            self.sticker_clock += 1;
+            let clock = self.sticker_clock;
+            let entry = self.stickers.get_mut(&key).unwrap();
+            entry.1 = clock;
+            let st = &entry.0;
+            if st.frames.len() <= 1 || st.total_duration <= 0.0 {
+                return ImageStatus::Ready(&st.frames[0].0);
+            }
+            let now = ctx.input(|i| i.time);
+            let t = (now % st.total_duration as f64) as f32;
+            let mut acc = 0.0_f32;
+            let mut chosen = 0usize;
+            let mut next_wait = 0.08_f32;
+            for (idx, (_, dur)) in st.frames.iter().enumerate() {
+                acc += *dur;
+                if t < acc {
+                    chosen = idx;
+                    next_wait = (acc - t).clamp(0.02, 0.5);
+                    break;
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(next_wait));
+            return ImageStatus::Ready(&st.frames[chosen].0);
+        }
+
+        if self.missing.contains(&key) {
+            return ImageStatus::Missing;
+        }
+        if near_view && !self.pending.contains(&key) {
+            self.pending.insert(key.clone());
+            let _ = self.remote_tx.send(RemoteReq::Sticker {
+                cache_key: key,
+                md5: md5.to_string(),
+                url: url.to_string(),
+                thumb_url: thumb_url.to_string(),
+                wx_dir: wx_dir.to_string(),
+                db: db.cloned(),
+            });
+        }
+        ImageStatus::Loading
     }
 
     /// Check if a file texture is already decoded without enqueueing a new background decode.
@@ -749,4 +972,243 @@ fn decode_raw_image(bytes: &[u8], max_dim: u32) -> Option<ColorImage> {
     let rgba = resized.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+}
+
+fn load_sticker_frames(
+    wx_dir: &str,
+    md5: &str,
+    url: &str,
+    thumb_url: &str,
+    db: Option<&Arc<dyn DataBaseBackend>>,
+) -> Option<Vec<(ColorImage, f32)>> {
+    // 1. Local WeChat emoji cache by md5
+    if let Some(local_path) = resolve_local_emoji_by_md5(wx_dir, md5)
+        && let Some((bytes, _)) = read_decoded_image_bytes(&local_path, None)
+        && let Some(frames) = decode_sticker_frames(&bytes, 180)
+    {
+        return Some(frames);
+    }
+
+    // 2. Local file path in `url` / `thumb_url` (e.g. re-imported archive)
+    for cand in [url, thumb_url] {
+        if !cand.is_empty() && !cand.starts_with("http://") && !cand.starts_with("https://") {
+            let p = Path::new(cand);
+            if p.is_file()
+                && let Some((bytes, _)) = read_decoded_image_bytes(p, None)
+                && let Some(frames) = decode_sticker_frames(&bytes, 180)
+            {
+                return Some(frames);
+            }
+        }
+    }
+
+    // 3. Folio persistent disk cache so remote stickers download at most once
+    let cache_path = sticker_disk_cache_path(md5, url);
+    if let Some(ref cp) = cache_path
+        && cp.is_file()
+        && let Ok(bytes) = std::fs::read(cp)
+        && let Some(frames) = decode_sticker_frames(&bytes, 180)
+    {
+        return Some(frames);
+    }
+
+    // 4. Remote CDN fetch (silent, no console window)
+    let mut urls: Vec<String> = Vec::new();
+    for raw in [url, thumb_url] {
+        let u = raw.replace("&amp;", "&");
+        if (u.starts_with("http://") || u.starts_with("https://")) && !urls.contains(&u) {
+            urls.push(u);
+        }
+    }
+    if !md5.is_empty()
+        && let Some(backend) = db
+    {
+        for thumb in [false, true] {
+            if let Ok(Some(raw)) = backend.get_emoji_url(md5, thumb) {
+                let u = raw.replace("&amp;", "&");
+                if (u.starts_with("http://") || u.starts_with("https://")) && !urls.contains(&u) {
+                    urls.push(u);
+                }
+            }
+        }
+    }
+
+    for remote in urls {
+        if let Some(bytes) = fetch_remote_bytes(&remote)
+            && let Some(frames) = decode_sticker_frames(&bytes, 180)
+        {
+            if let Some(ref cp) = cache_path {
+                if let Some(parent) = cp.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(cp, &bytes);
+            }
+            return Some(frames);
+        }
+    }
+    None
+}
+
+fn resolve_local_emoji_by_md5(wx_dir: &str, md5: &str) -> Option<PathBuf> {
+    if wx_dir.is_empty() {
+        return None;
+    }
+    let md5 = md5.trim();
+    if md5.len() < 4 {
+        return None;
+    }
+    let base = Path::new(wx_dir);
+    let prefix = &md5[..2];
+    let mut dirs = vec![
+        base.join("FileStorage").join("CustomEmotion").join(prefix),
+        base.join("FileStorage").join("CustomEmotion"),
+        base.join("cache").join("Emotion"),
+        base.join("emoticon"),
+        base.join("msg").join("emoticon"),
+    ];
+    let cache_root = base.join("cache");
+    if let Ok(entries) = std::fs::read_dir(&cache_root) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                let emo_dir = p.join("Emotion");
+                if emo_dir.is_dir() {
+                    dirs.push(emo_dir);
+                }
+            }
+        }
+    }
+    let lower = md5.to_ascii_lowercase();
+    let names = [
+        format!("{md5}.gif"),
+        format!("{md5}.png"),
+        format!("{md5}.webp"),
+        format!("{md5}.jpg"),
+        md5.to_string(),
+        format!("{lower}.gif"),
+        format!("{lower}.png"),
+        lower,
+    ];
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        for name in &names {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn avatar_disk_cache_path(wxid: &str) -> Option<PathBuf> {
+    let clean: String = wxid
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '@' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        return None;
+    }
+    let root = std::env::var_os("LOCALAPPDATA")
+        .map(|p| PathBuf::from(p).join("Folio").join("avatar_cache"))
+        .unwrap_or_else(|| std::env::temp_dir().join("folio_avatar_cache"));
+    Some(root.join(clean))
+}
+
+fn sticker_disk_cache_path(md5: &str, url: &str) -> Option<PathBuf> {
+    let key: String = if !md5.trim().is_empty() {
+        md5.trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect()
+    } else if !url.is_empty() {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        url.hash(&mut h);
+        format!("u_{:016x}", h.finish())
+    } else {
+        return None;
+    };
+    if key.is_empty() {
+        return None;
+    }
+    let root = std::env::var_os("LOCALAPPDATA")
+        .map(|p| PathBuf::from(p).join("Folio").join("emoji_cache"))
+        .unwrap_or_else(|| std::env::temp_dir().join("folio_emoji_cache"));
+    Some(root.join(key))
+}
+
+fn fetch_remote_bytes(url: &str) -> Option<Vec<u8>> {
+    let mut cmd = std::process::Command::new("curl.exe");
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        "8",
+        "--retry",
+        "0",
+        "--user-agent",
+        "Mozilla/5.0",
+        url,
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
+    if output.status.success() && output.stdout.len() >= 16 && output.stdout.len() <= 12 * 1024 * 1024
+    {
+        Some(output.stdout)
+    } else {
+        None
+    }
+}
+
+fn decode_sticker_frames(bytes: &[u8], max_dim: u32) -> Option<Vec<(ColorImage, f32)>> {
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        use image::AnimationDecoder;
+        if let Ok(decoder) = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)) {
+            let mut frames = Vec::new();
+            for frame_res in decoder.into_frames().take(60) {
+                let Ok(frame) = frame_res else {
+                    break;
+                };
+                let (num, den) = frame.delay().numer_denom_ms();
+                let delay_ms = if den == 0 {
+                    100.0
+                } else {
+                    (num as f32) / (den as f32)
+                };
+                let delay_sec = (delay_ms / 1000.0).clamp(0.03, 1.0);
+                let dyn_img = image::DynamicImage::ImageRgba8(frame.into_buffer());
+                let (w, h) = (dyn_img.width(), dyn_img.height());
+                let resized = if max_dim > 0 && (w > max_dim || h > max_dim) {
+                    dyn_img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
+                } else {
+                    dyn_img
+                };
+                let rgba = resized.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                frames.push((
+                    ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
+                    delay_sec,
+                ));
+            }
+            if !frames.is_empty() {
+                return Some(frames);
+            }
+        }
+    }
+    let single = decode_raw_image(bytes, max_dim)?;
+    Some(vec![(single, 0.0)])
 }

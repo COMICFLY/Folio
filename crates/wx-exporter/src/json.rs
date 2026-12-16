@@ -1,8 +1,8 @@
-use crate::{ExportOptions, Exporter, sanitize_filename};
+use crate::{ExportOptions, ExportedMedia, Exporter, MediaExportContext, sanitize_filename};
 use chrono::Local;
 use serde::Serialize;
 use std::path::PathBuf;
-use wx_core::{Contact, Message, Result, WxError};
+use wx_core::{Contact, Message, MessagePayload, Result, WxError};
 
 /// Standardized Folio lossless JSON archive envelope (schema v1).
 #[derive(Serialize)]
@@ -64,6 +64,19 @@ impl Exporter for JsonExporter {
 
         let json_str = match self.strategy {
             ChunkStrategy::Raw => {
+                let mut media_ctx = MediaExportContext::new(
+                    &options.output_dir,
+                    &base,
+                    options,
+                    contact.is_open_im(),
+                );
+                media_ctx.prepare_all_parallel(messages, options);
+                options.report_progress(messages.len(), messages.len(), 0.90, "正在生成 JSON 归档…");
+                let processed: Vec<Message> = messages
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, m)| rewrite_message_media(idx, m, &mut media_ctx))
+                    .collect();
                 let envelope = FolioArchiveEnvelope {
                     schema_version: 1,
                     app: "Folio",
@@ -75,7 +88,7 @@ impl Exporter for JsonExporter {
                         nickname: &contact.nickname,
                         is_chatroom: contact.is_chatroom(),
                     },
-                    messages,
+                    messages: &processed,
                 };
                 serde_json::to_string_pretty(&envelope)
                     .map_err(|e| WxError::Export(e.to_string()))?
@@ -95,6 +108,7 @@ impl Exporter for JsonExporter {
         };
 
         std::fs::write(&out_path, json_str)?;
+        options.report_progress(messages.len(), messages.len(), 1.0, "导出完成");
         Ok(out_path)
     }
 }
@@ -147,4 +161,85 @@ fn split_by_window(messages: &[Message], size: usize, step: usize) -> Vec<&[Mess
         i += step;
     }
     groups
+}
+
+fn rewrite_message_media(idx: usize, msg: &Message, media_ctx: &mut MediaExportContext) -> Message {
+    let mut cloned = msg.clone();
+    match media_ctx.resolve_at(idx, msg) {
+        ExportedMedia::NotMedia => {}
+        ExportedMedia::Image { rel_path, .. } => {
+            if let MessagePayload::Image {
+                path, thumb_path, ..
+            } = &mut cloned.payload
+            {
+                *path = rel_path;
+                thumb_path.clear();
+            }
+        }
+        ExportedMedia::Video {
+            rel_path,
+            thumb_rel,
+            ..
+        } => {
+            if let MessagePayload::Video {
+                path, thumb_path, ..
+            } = &mut cloned.payload
+            {
+                *path = rel_path;
+                *thumb_path = thumb_rel.unwrap_or_default();
+            }
+        }
+        ExportedMedia::Audio {
+            rel_path,
+            transcript,
+            ..
+        } => {
+            if let MessagePayload::Audio {
+                path, audio_text, ..
+            } = &mut cloned.payload
+            {
+                *path = rel_path;
+                if audio_text.is_empty() && !transcript.is_empty() {
+                    *audio_text = transcript;
+                }
+            }
+        }
+        ExportedMedia::File { rel_path, .. } => {
+            if let MessagePayload::File { path, .. } = &mut cloned.payload {
+                *path = rel_path;
+            }
+        }
+        ExportedMedia::Emoji { src, .. } => {
+            if let MessagePayload::Emoji { url, thumb_url, .. } = &mut cloned.payload {
+                *url = src;
+                thumb_url.clear();
+            }
+        }
+        ExportedMedia::Placeholder(_) => match &mut cloned.payload {
+            MessagePayload::Image {
+                path, thumb_path, ..
+            } => {
+                path.clear();
+                thumb_path.clear();
+            }
+            MessagePayload::Video {
+                path, thumb_path, ..
+            } => {
+                path.clear();
+                thumb_path.clear();
+            }
+            MessagePayload::Audio { path, .. } => {
+                path.clear();
+            }
+            MessagePayload::File { path, .. } => {
+                path.clear();
+            }
+            MessagePayload::Emoji { url, thumb_url, .. } => {
+                url.clear();
+                thumb_url.clear();
+            }
+            _ => {}
+        },
+    }
+    cloned
 }

@@ -234,6 +234,77 @@ impl FolioApp {
                             }
 
                             ui.add_space(6.0);
+
+                            // Media export options (active for multimedia formats; info note for plain text/table formats)
+                            ui.label(
+                                RichText::new("媒体文件选项")
+                                    .size(12.5)
+                                    .strong()
+                                    .color(p.text_secondary),
+                            );
+                            ui.add_space(6.0);
+                            if self.export_format.supports_media() {
+                                Frame::new()
+                                    .fill(p.bg_app)
+                                    .corner_radius(CornerRadius::same(RADIUS_MD))
+                                    .stroke(Stroke::new(1.0_f32, p.border_hairline))
+                                    .inner_margin(Margin::same(12))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width((inner_w - 24.0).max(200.0));
+                                        let all_on = self.export_media.is_all_enabled();
+                                        let none_on = self.export_media.is_none_enabled();
+                                        let custom_on = !all_on && !none_on;
+
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                            if filter_pill(ui, "保留全部媒体", all_on) {
+                                                self.export_media.set_all(true);
+                                            }
+                                            if filter_pill(ui, "仅保留占位符", none_on) {
+                                                self.export_media.set_all(false);
+                                            }
+                                            if custom_on {
+                                                let _ = filter_pill(ui, "自定义选择", true);
+                                            }
+                                        });
+                                        ui.add_space(8.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(12.0, 6.0);
+                                            ui.checkbox(&mut self.export_media.images, "图片");
+                                            ui.checkbox(&mut self.export_media.videos, "视频");
+                                            ui.checkbox(&mut self.export_media.audio, "语音");
+                                            ui.checkbox(&mut self.export_media.files, "文件");
+                                            ui.checkbox(&mut self.export_media.emojis, "表情");
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            RichText::new(
+                                                "勾选的媒体将自动解码并输出至同级 _media 目录；未勾选的类型以文本占位符（如 [图片]、[视频]）替代。",
+                                            )
+                                            .size(11.5)
+                                            .color(p.text_muted),
+                                        );
+                                    });
+                            } else {
+                                Frame::new()
+                                    .fill(p.bg_app)
+                                    .corner_radius(CornerRadius::same(RADIUS_MD))
+                                    .stroke(Stroke::new(1.0_f32, p.border_hairline))
+                                    .inner_margin(Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width((inner_w - 24.0).max(200.0));
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} 格式仅导出文本占位符（如 [图片]、[视频]），不附带媒体文件。",
+                                                self.export_format.badge()
+                                            ))
+                                            .size(11.5)
+                                            .color(p.text_muted),
+                                        );
+                                    });
+                            }
+
+                            ui.add_space(12.0);
                             folder_row(ui, "输出目录", &mut self.config.output_dir, input_w);
                             ui.add_space(14.0);
 
@@ -251,6 +322,16 @@ impl FolioApp {
                                         .spawn();
                                 }
                             });
+
+                            if let Some(ref prog) = self.export_progress.clone() {
+                                ui.add_space(12.0);
+                                if export_progress_bar(ui, prog, inner_w, self.export_cancel.is_some())
+                                    && let Some(ref flag) = self.export_cancel
+                                {
+                                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    self.status_text = "正在取消导出…".to_string();
+                                }
+                            }
                         });
 
                         ui.add_space(16.0);
@@ -271,7 +352,7 @@ impl FolioApp {
                                     .inner_margin(Margin::symmetric(8, 2))
                                     .show(ui, |ui| {
                                         ui.label(
-                                            RichText::new("支持 JSON / CSV")
+                                            RichText::new("支持 JSON / CSV / XLSX / MD / TXT")
                                                 .size(11.0)
                                                 .color(p.text_secondary),
                                         );
@@ -280,7 +361,7 @@ impl FolioApp {
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new(
-                                    "支持导入单个会话归档（可一次多选）或整个导出目录；导入后会自动保存到本地并显示在「会话记录」左侧列表，无需连接微信数据库即可浏览。",
+                                    "支持混合格式多选或递归扫描整个导出目录（同名多格式自动按 JSON > CSV > XLSX > MD > TXT 优先级去重）；导入后会自动保存到本地并显示在「会话记录」左侧列表。",
                                 )
                                 .size(12.0)
                                 .color(p.text_muted),
@@ -301,8 +382,11 @@ impl FolioApp {
                             ui.horizontal_wrapped(|ui| {
                                 if primary_button(ui, "导入会话文件…", !self.busy).clicked()
                                     && let Some(files) = rfd::FileDialog::new()
-                                        .set_title("选择要导入的会话归档（可多选）")
-                                        .add_filter("Folio / MemoTrace 归档", &["json", "csv"])
+                                        .set_title("选择要导入的会话归档（支持混合格式多选）")
+                                        .add_filter(
+                                            "Folio / MemoTrace 归档",
+                                            &["json", "csv", "xlsx", "md", "txt"],
+                                        )
                                         .pick_files()
                                 {
                                     self.trigger_import_files(files);
@@ -310,7 +394,7 @@ impl FolioApp {
                                 if secondary_button(ui, "导入整个目录…").clicked()
                                     && !self.busy
                                     && let Some(dir) = rfd::FileDialog::new()
-                                        .set_title("选择包含 JSON / CSV 会话归档的目录")
+                                        .set_title("选择会话归档目录（递归扫描混合格式）")
                                         .pick_folder()
                                 {
                                     self.trigger_import_folder(dir);
@@ -519,17 +603,38 @@ impl FolioApp {
         let res_dir = PathBuf::from(&self.config.resources_dir);
         let tpl = res_dir.join("template.html");
         let pdf_tpl = res_dir.join("pdf_template.html");
+        let mut media_opts = self.export_media.clone();
+        media_opts.wx_dir = (!self.config.wx_dir.is_empty()).then(|| PathBuf::from(&self.config.wx_dir));
+        media_opts.xor_hint = (self.config.xor_key != 0).then_some(self.config.xor_key);
+        media_opts.resources_dir = res_dir.exists().then_some(res_dir);
 
         self.export_format = fmt_choice;
         self.busy = true;
         self.last_error = false;
+        let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.export_cancel = Some(cancel_flag.clone());
+        self.export_progress = Some(wx_exporter::ExportProgress {
+            current: 0,
+            total: 0,
+            fraction: 0.02,
+            stage: format!("正在读取消息（{}）…", fmt_choice.badge()),
+        });
         self.status_text = format!("正在导出 {}…", fmt_choice.badge());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
+            let tx_prog = tx.clone();
+            let progress_cb: std::sync::Arc<dyn Fn(wx_exporter::ExportProgress) + Send + Sync> =
+                std::sync::Arc::new(move |p| {
+                    let _ = tx_prog.send(BgResult::ExportProgress(p));
+                });
             let opts = ExportOptions {
                 output_dir: out_dir,
                 template_html_path: tpl.exists().then_some(tpl),
                 pdf_template_html_path: pdf_tpl.exists().then_some(pdf_tpl),
+                media: media_opts,
+                db: Some(db.clone()),
+                cancel_flag: Some(cancel_flag.clone()),
+                progress: Some(progress_cb),
                 ..ExportOptions::default()
             };
             let contact = db
@@ -595,24 +700,49 @@ impl FolioApp {
         let res_dir = PathBuf::from(&self.config.resources_dir);
         let tpl = res_dir.join("template.html");
         let pdf_tpl = res_dir.join("pdf_template.html");
+        let mut media_opts = self.export_media.clone();
+        media_opts.wx_dir = (!self.config.wx_dir.is_empty()).then(|| PathBuf::from(&self.config.wx_dir));
+        media_opts.xor_hint = (self.config.xor_key != 0).then_some(self.config.xor_key);
+        media_opts.resources_dir = res_dir.exists().then_some(res_dir);
 
         self.busy = true;
         self.last_error = false;
+        let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.export_cancel = Some(cancel_flag.clone());
+        self.export_progress = Some(wx_exporter::ExportProgress {
+            current: 0,
+            total: 0,
+            fraction: 0.01,
+            stage: format!("正在准备全部联系人备份（{fmt_badge}）…"),
+        });
         self.status_text = format!("正在备份全部联系人（{fmt_badge}）…");
         let tx = self.tx.clone();
         std::thread::spawn(move || {
+            let tx_prog = tx.clone();
+            let progress_cb: std::sync::Arc<dyn Fn(wx_exporter::ExportProgress) + Send + Sync> =
+                std::sync::Arc::new(move |p| {
+                    let _ = tx_prog.send(BgResult::ExportProgress(p));
+                });
             let opts = ExportOptions {
                 output_dir: out_dir,
                 template_html_path: tpl.exists().then_some(tpl),
                 pdf_template_html_path: pdf_tpl.exists().then_some(pdf_tpl),
+                media: media_opts,
+                db: Some(db.clone()),
+                cancel_flag: Some(cancel_flag.clone()),
+                progress: Some(progress_cb),
                 ..ExportOptions::default()
             };
             let res = wx_exporter::batch::export_all_contacts(db.as_ref(), fmt, &opts)
                 .map(|paths| {
-                    format!(
-                        "全部联系人备份完成（{fmt_badge}），共生成 {} 个文件",
-                        paths.len()
-                    )
+                    if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        format!("已取消备份，已完成 {} 个联系人文件", paths.len())
+                    } else {
+                        format!(
+                            "全部联系人备份完成（{fmt_badge}），共生成 {} 个文件",
+                            paths.len()
+                        )
+                    }
                 })
                 .map_err(|e| e.to_string());
             let _ = tx.send(BgResult::ExportFinished(res));
@@ -1415,4 +1545,67 @@ impl FolioApp {
                 });
             });
     }
+}
+
+/// Sleek inline export progress bar with percentage, stage label, and optional Cancel button.
+/// Returns `true` if the user clicked Cancel.
+pub(crate) fn export_progress_bar(
+    ui: &mut egui::Ui,
+    prog: &wx_exporter::ExportProgress,
+    width: f32,
+    can_cancel: bool,
+) -> bool {
+    let p = theme::palette();
+    let mut cancelled = false;
+    let frac = prog.fraction.clamp(0.0, 1.0);
+    let pct = (frac * 100.0).round() as u32;
+
+    Frame::new()
+        .fill(p.bg_app)
+        .corner_radius(CornerRadius::same(RADIUS_MD))
+        .stroke(Stroke::new(1.0_f32, p.border_hairline))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            let box_w = (width - 20.0).max(160.0);
+            ui.set_min_width(box_w);
+            ui.set_max_width(box_w);
+
+            ui.horizontal(|ui| {
+                let pct_txt = format!("{pct}%");
+                let right_reserve = if can_cancel { 78.0 } else { 38.0 };
+                let lbl_w = (box_w - right_reserve).max(80.0);
+                let (lr, _) = ui.allocate_exact_size(Vec2::new(lbl_w, 18.0), Sense::hover());
+                ui.painter().with_clip_rect(lr).text(
+                    pos2(lr.left(), lr.center().y),
+                    Align2::LEFT_CENTER,
+                    &prog.stage,
+                    FontId::proportional(11.5),
+                    p.text_secondary,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if can_cancel && compact_button(ui, "取消").clicked() {
+                        cancelled = true;
+                    }
+                    ui.label(
+                        RichText::new(pct_txt)
+                            .size(11.5)
+                            .strong()
+                            .color(p.accent),
+                    );
+                });
+            });
+
+            ui.add_space(6.0);
+            let (track, _) = ui.allocate_exact_size(Vec2::new(box_w, 6.0), Sense::hover());
+            ui.painter()
+                .rect_filled(track, CornerRadius::same(3), p.bg_subtle);
+            let fill_w = (track.width() * frac).max(if frac > 0.0 { 6.0 } else { 0.0 });
+            if fill_w > 0.0 {
+                let fill_r = Rect::from_min_size(track.min, Vec2::new(fill_w, track.height()));
+                ui.painter()
+                    .rect_filled(fill_r, CornerRadius::same(3), p.accent);
+            }
+        });
+
+    cancelled
 }

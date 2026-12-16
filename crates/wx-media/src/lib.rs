@@ -98,7 +98,11 @@ pub fn detect_audio_format(buf: &[u8]) -> AudioFormat {
 }
 
 /// Locate `ffmpeg` executable, checking `resources_dir`, MemoTrace `_internal/exporter/resources`, and `PATH`.
+/// Result for `PATH` probing is cached in-process and runs with `CREATE_NO_WINDOW` on Windows.
 pub fn find_ffmpeg(resources_dir: Option<&Path>) -> Option<PathBuf> {
+    use std::sync::OnceLock;
+    static PATH_FFMPEG: OnceLock<Option<PathBuf>> = OnceLock::new();
+
     let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     if let Some(dir) = resources_dir {
         let candidate = dir.join(exe);
@@ -115,12 +119,18 @@ pub fn find_ffmpeg(resources_dir: Option<&Path>) -> Option<PathBuf> {
             return Some(p);
         }
     }
-    Command::new(exe)
-        .arg("-version")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|_| PathBuf::from(exe))
+    PATH_FFMPEG
+        .get_or_init(|| {
+            let mut cmd = Command::new(exe);
+            cmd.arg("-version");
+            #[cfg(windows)]
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            cmd.output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|_| PathBuf::from(exe))
+        })
+        .clone()
 }
 
 /// Save a WeChat voice buffer, converting to MP3 via `ffmpeg` when supported
@@ -154,16 +164,18 @@ pub fn export_audio_buffer(
         && let Some(ffmpeg) = find_ffmpeg(resources_dir)
     {
         let mp3_path = output_dir.join(format!("{stem}.mp3"));
-        let status = Command::new(ffmpeg)
-            .args([
-                "-y",
-                "-loglevel",
-                "error",
-                "-i",
-                &raw_path.to_string_lossy(),
-                &mp3_path.to_string_lossy(),
-            ])
-            .status();
+        let mut cmd = Command::new(ffmpeg);
+        cmd.args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            &raw_path.to_string_lossy(),
+            &mp3_path.to_string_lossy(),
+        ]);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let status = cmd.status();
         if status.is_ok_and(|s| s.success()) && mp3_path.exists() {
             let _ = std::fs::remove_file(&raw_path);
             return Ok(mp3_path);

@@ -310,6 +310,7 @@ impl FolioApp {
                     }
                 }
 
+                let mut avatar_detail_req: Option<(String, String, bool)> = None;
                 Frame::new()
                     .inner_margin(Margin::symmetric(8, 6))
                     .show(ui, |ui| {
@@ -350,10 +351,19 @@ impl FolioApp {
                                                 .image_cache
                                                 .get_avatar(&c.wxid, self.db.as_ref())
                                                 .map(|t| t.id());
-                                            if contact_row(
+                                            let (row_sel, av_click) = contact_row_ex(
                                                 ui, row_w, c, is_sel, avatar_id, ts, preview,
                                                 indented, "",
-                                            ) {
+                                            );
+                                            if av_click {
+                                                let is_me = !self.config.my_wxid.is_empty()
+                                                    && c.wxid == self.config.my_wxid;
+                                                avatar_detail_req = Some((
+                                                    c.wxid.clone(),
+                                                    c.display_name().to_string(),
+                                                    is_me,
+                                                ));
+                                            } else if row_sel {
                                                 clicked = Some((
                                                     c.wxid.clone(),
                                                     c.display_name().to_string(),
@@ -368,7 +378,11 @@ impl FolioApp {
                 if toggle_services {
                     self.services_expanded = !self.services_expanded;
                 }
-                if let Some((wxid, name)) = clicked {
+                if let Some((wxid, name, is_me)) = avatar_detail_req {
+                    self.global_search_open = false;
+                    self.chat_export_open = false;
+                    self.open_person_detail(wxid.clone(), name.clone(), is_me, Some((wxid, name)));
+                } else if let Some((wxid, name)) = clicked {
                     self.global_search_open = false;
                     self.chat_export_open = false;
                     self.load_messages_for(wxid, name);
@@ -392,8 +406,35 @@ impl FolioApp {
                         ui.set_min_height(32.0);
                         ui.set_max_width(bar_w);
                         ui.horizontal(|ui| {
+                            let mut open_header_person = false;
+                            let header_has_av = self.selected_wxid.is_some();
+                            if let Some(sel_wxid) = self.selected_wxid.clone() {
+                                let av_tex = self
+                                    .image_cache
+                                    .get_avatar(&sel_wxid, self.db.as_ref())
+                                    .map(|t| t.id());
+                                let is_group_hdr = sel_wxid.ends_with("@chatroom");
+                                let av_resp = paint_small_avatar(
+                                    ui,
+                                    28.0,
+                                    av_tex,
+                                    &self.selected_name,
+                                    false,
+                                );
+                                if !is_group_hdr {
+                                    if av_resp
+                                        .on_hover_text("点击查看个人详细信息卡片")
+                                        .clicked()
+                                    {
+                                        open_header_person = true;
+                                    }
+                                } else {
+                                    let _ = av_resp.on_hover_text("当前群聊");
+                                }
+                            }
                             let chat_search_lbl = if bar_w >= 490.0 { "搜本会话" } else { "搜索" };
-                            let right_reserve = if bar_w >= 490.0 { 334.0 } else { 304.0 };
+                            let right_reserve = if bar_w >= 490.0 { 380.0 } else { 340.0 }
+                                + if header_has_av { 36.0 } else { 0.0 };
                             let title_w = (bar_w - right_reserve).max(40.0);
                             let (t_rect, _) =
                                 ui.allocate_exact_size(Vec2::new(title_w, 32.0), Sense::hover());
@@ -414,6 +455,23 @@ impl FolioApp {
                                 FontId::proportional(14.5),
                                 p.text_primary,
                             );
+                            if open_header_person
+                                && let Some(wxid) = self.selected_wxid.clone()
+                            {
+                                let name = self.selected_name.clone();
+                                let is_me =
+                                    !self.config.my_wxid.is_empty() && wxid == self.config.my_wxid;
+                                self.global_search_open = false;
+                                self.chat_search_open = false;
+                                self.chat_export_open = false;
+                                self.chat_date_jump_open = false;
+                                self.open_person_detail(
+                                    wxid.clone(),
+                                    name.clone(),
+                                    is_me,
+                                    Some((wxid, name)),
+                                );
+                            }
 
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -441,6 +499,29 @@ impl FolioApp {
                                         self.chat_export_open = false;
                                         self.chat_date_jump_open = false;
                                         self.open_chat_stats_modal(wxid, name);
+                                    }
+                                    if self
+                                        .selected_wxid
+                                        .as_deref()
+                                        .is_some_and(|w| !w.ends_with("@chatroom"))
+                                        && secondary_button(ui, "资料")
+                                            .on_hover_text("查看对方个人详细信息卡片（好友时间、转账红包、发言统计）")
+                                            .clicked()
+                                        && let Some(wxid) = self.selected_wxid.clone()
+                                    {
+                                        let name = self.selected_name.clone();
+                                        let is_me = !self.config.my_wxid.is_empty()
+                                            && wxid == self.config.my_wxid;
+                                        self.global_search_open = false;
+                                        self.chat_search_open = false;
+                                        self.chat_export_open = false;
+                                        self.chat_date_jump_open = false;
+                                        self.open_person_detail(
+                                            wxid.clone(),
+                                            name.clone(),
+                                            is_me,
+                                            Some((wxid, name)),
+                                        );
                                     }
                                     if secondary_button(ui, "日期")
                                         .on_hover_text("按日期快速跳转到本会话的历史消息")
@@ -635,6 +716,7 @@ impl FolioApp {
                 let mut target_row_rect: Option<Rect> = None;
                 let mut open_lb_after: Option<PathBuf> = None;
                 let mut toggle_voice_after: Option<(i64, bool)> = None;
+                let mut open_person_after: Option<(String, String, bool)> = None;
 
                 let scroll_out = ScrollArea::vertical()
                     .id_salt(scroll_salt)
@@ -734,79 +816,58 @@ impl FolioApp {
                                     };
                                     let row_resp = row_frame
                                         .show(ui, |ui| {
-                                            if is_group {
-                                                let av_wxid = if m.is_sender {
-                                                    my_wxid.as_str()
-                                                } else {
-                                                    m.sender_id.as_str()
-                                                };
-                                                let clip = ui.clip_rect();
-                                                let cy = ui.cursor().top();
-                                                let near_view =
-                                                    cy >= clip.top() - 400.0 && cy <= clip.bottom() + 400.0;
-                                                let av_tex = if !av_wxid.is_empty() {
-                                                    if near_view {
-                                                        self.image_cache
-                                                            .get_avatar(av_wxid, self.db.as_ref())
-                                                            .map(|t| t.id())
-                                                    } else {
-                                                        self.image_cache
-                                                            .peek_avatar(av_wxid)
-                                                            .map(|t| t.id())
-                                                    }
-                                                } else {
-                                                    None
-                                                };
-                                                let group_bubble_w =
-                                                    (bubble_max_w - 42.0).max(140.0);
-                                                let row_layout = if m.is_sender {
-                                                    egui::Layout::right_to_left(egui::Align::TOP)
-                                                } else {
-                                                    egui::Layout::left_to_right(egui::Align::TOP)
-                                                };
-                                                ui.with_layout(row_layout, |ui| {
-                                                    paint_small_avatar(
-                                                        ui,
-                                                        30.0,
-                                                        av_tex,
-                                                        &m.display_name,
-                                                        m.is_sender,
-                                                    );
-                                                    ui.add_space(4.0);
-                                                    ui.with_layout(
-                                                        egui::Layout::top_down(align),
-                                                        |ui| {
-                                                            ui.label(
-                                                                RichText::new(format!(
-                                                                    "{}  {}",
-                                                                    m.display_name, time_only
-                                                                ))
-                                                                .size(11.5)
-                                                                .color(p.text_muted),
-                                                            );
-                                                            ui.add_space(3.0);
-                                                            let act = cards::render_message_card(
-                                                                ui,
-                                                                m,
-                                                                group_bubble_w,
-                                                                &wx_dir,
-                                                                &res_dir,
-                                                                xor_hint,
-                                                                &mut self.image_cache,
-                                                                &mut self.expanded_merged_ids,
-                                                                self.db.as_ref(),
-                                                                &voice_state,
-                                                            );
-                                                            if act.open_lightbox.is_some() {
-                                                                open_lb = act.open_lightbox;
-                                                            }
-                                                            if act.toggle_voice.is_some() {
-                                                                toggle_voice = act.toggle_voice;
-                                                            }
-                                                        },
-                                                    );
-                                                });
+                                            let av_wxid = if m.is_sender {
+                                                my_wxid.as_str()
+                                            } else if is_group {
+                                                m.sender_id.as_str()
                                             } else {
+                                                self.loaded_wxid.as_deref().unwrap_or("")
+                                            };
+                                            let clip = ui.clip_rect();
+                                            let cy = ui.cursor().top();
+                                            let near_view = cy >= clip.top() - 400.0
+                                                && cy <= clip.bottom() + 400.0;
+                                            let av_tex = if !av_wxid.is_empty() {
+                                                if near_view {
+                                                    self.image_cache
+                                                        .get_avatar(av_wxid, self.db.as_ref())
+                                                        .map(|t| t.id())
+                                                } else {
+                                                    self.image_cache
+                                                        .peek_avatar(av_wxid)
+                                                        .map(|t| t.id())
+                                                }
+                                            } else {
+                                                None
+                                            };
+                                            let msg_bubble_w = (bubble_max_w - 42.0).max(140.0);
+                                            let row_layout = if m.is_sender {
+                                                egui::Layout::right_to_left(egui::Align::TOP)
+                                            } else {
+                                                egui::Layout::left_to_right(egui::Align::TOP)
+                                            };
+                                            ui.with_layout(row_layout, |ui| {
+                                                let av_resp = paint_small_avatar(
+                                                    ui,
+                                                    30.0,
+                                                    av_tex,
+                                                    &m.display_name,
+                                                    m.is_sender,
+                                                );
+                                                if av_resp
+                                                    .on_hover_text(format!(
+                                                        "查看「{}」个人详细信息卡片",
+                                                        m.display_name
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    open_person_after = Some((
+                                                        av_wxid.to_string(),
+                                                        m.display_name.clone(),
+                                                        m.is_sender,
+                                                    ));
+                                                }
+                                                ui.add_space(4.0);
                                                 ui.with_layout(
                                                     egui::Layout::top_down(align),
                                                     |ui| {
@@ -822,7 +883,7 @@ impl FolioApp {
                                                         let act = cards::render_message_card(
                                                             ui,
                                                             m,
-                                                            bubble_max_w,
+                                                            msg_bubble_w,
                                                             &wx_dir,
                                                             &res_dir,
                                                             xor_hint,
@@ -839,7 +900,7 @@ impl FolioApp {
                                                         }
                                                     },
                                                 );
-                                            }
+                                            });
                                         })
                                         .response;
 
@@ -863,6 +924,13 @@ impl FolioApp {
                 if let Some((sid, is_open_im)) = toggle_voice_after {
                     self.voice_player
                         .toggle(sid, is_open_im, self.db.as_ref(), &res_dir);
+                }
+                if let Some((wxid, name, is_me)) = open_person_after {
+                    let scope = self
+                        .loaded_wxid
+                        .clone()
+                        .map(|cw| (cw, self.selected_name.clone()));
+                    self.open_person_detail(wxid, name, is_me, scope);
                 }
 
                 // Also cancel auto-scroll if user drags the scrollbar
@@ -1433,115 +1501,249 @@ impl FolioApp {
                             return;
                         }
 
-                        // Export scope filter box: Date + Custom Range + Type + Group Member + Keyword
-                        Frame::new()
-                            .fill(p.bg_app)
-                            .corner_radius(CornerRadius::same(RADIUS_MD))
-                            .stroke(Stroke::new(1.0_f32, p.border_hairline))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                let box_w = (inner_w - 20.0).max(160.0);
-                                ui.set_min_width(box_w);
-                                ui.set_max_width(box_w);
-
-                                // Date filter
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                                    ui.label(RichText::new("日期").size(11.5).color(p.text_muted));
-                                    for (preset, lbl) in ChatDatePreset::ALL {
-                                        if filter_pill(ui, lbl, self.chat_export_date_preset == preset)
-                                        {
-                                            self.chat_export_date_preset = preset;
-                                        }
-                                    }
-                                });
-                                if self.chat_export_date_preset == ChatDatePreset::Custom {
-                                    let today = Local::now().date_naive();
-                                    let default_start = today - chrono::Duration::days(30);
-                                    ui.add_space(5.0);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                                        ui.spacing_mut().interact_size.y = 26.0;
-                                        ui.label(RichText::new("从").size(11.0).color(p.text_muted));
-                                        numeric_date_picker(
-                                            ui,
-                                            "export_start_ymd",
-                                            &mut self.chat_export_start_date,
-                                            default_start,
-                                        );
-                                    });
-                                    ui.add_space(3.0);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                                        ui.spacing_mut().interact_size.y = 26.0;
-                                        ui.label(RichText::new("至").size(11.0).color(p.text_muted));
-                                        numeric_date_picker(
-                                            ui,
-                                            "export_end_ymd",
-                                            &mut self.chat_export_end_date,
-                                            today,
-                                        );
-                                    });
-                                }
-
-                                ui.add_space(5.0);
-                                // Type filter
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                                    ui.label(RichText::new("类型").size(11.5).color(p.text_muted));
-                                    for (tf, lbl) in ChatTypeFilter::ALL {
-                                        if filter_pill(ui, lbl, self.chat_export_type == tf) {
-                                            self.chat_export_type = tf;
-                                        }
-                                    }
-                                });
-
-                                // Group member searchable picker with avatars
-                                if is_group {
-                                    ui.add_space(5.0);
-                                    render_member_picker(
-                                        ui,
-                                        "export_member_picker",
-                                        box_w,
-                                        &member_options,
-                                        &my_wxid,
-                                        self.db.as_ref(),
-                                        &mut self.image_cache,
-                                        &mut self.chat_export_member,
-                                        &mut self.chat_export_member_picker_open,
-                                        &mut self.chat_export_member_picker_query,
-                                    );
-                                }
-
-                                ui.add_space(5.0);
-                                styled_input(
-                                    ui,
-                                    &mut self.chat_export_keyword,
-                                    "可选：仅导出包含关键词的消息…",
-                                    box_w,
-                                    false,
-                                );
-                            });
-
-                        ui.add_space(8.0);
-
-                        // Scrollable 9-format one-click export list
-                        let used_overhead = 256.0
-                            + if is_group { 42.0 } else { 0.0 }
-                            + if self.chat_export_date_preset == ChatDatePreset::Custom { 68.0 } else { 0.0 }
-                            + if self.chat_export_member_picker_open { 200.0 } else { 0.0 };
-                        let list_max_h = (max_h - used_overhead).max(120.0);
+                        // Scrollable body so the dropdown never overflows or clips on smaller windows
+                        let body_max_h = (max_h - 108.0).max(220.0);
                         ScrollArea::vertical()
-                            .id_salt("chat_export_formats_scroll")
-                            .max_height(list_max_h)
+                            .id_salt("chat_export_dropdown_body_scroll")
+                            .max_height(body_max_h)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                let row_w = (inner_w - 6.0).max(200.0);
-                                ui.spacing_mut().item_spacing.y = 3.0;
-                                for fmt in ExportFormatChoice::ALL {
-                                    if export_menu_row(ui, row_w, fmt, !self.busy) {
-                                        export_fmt_clicked = Some(fmt);
+                                let content_w = (inner_w - 4.0).max(200.0);
+                                ui.set_min_width(content_w);
+                                ui.set_max_width(content_w);
+
+                                // ── Collapsible Accordion 1: Export Scope Filters ──
+                                let mut filter_parts: Vec<String> = Vec::new();
+                                if self.chat_export_date_preset != ChatDatePreset::All {
+                                    let lbl = ChatDatePreset::ALL
+                                        .iter()
+                                        .find(|(pr, _)| *pr == self.chat_export_date_preset)
+                                        .map(|(_, l)| *l)
+                                        .unwrap_or("自定义日期");
+                                    filter_parts.push(lbl.to_string());
+                                }
+                                if self.chat_export_type != ChatTypeFilter::All {
+                                    let lbl = ChatTypeFilter::ALL
+                                        .iter()
+                                        .find(|(t, _)| *t == self.chat_export_type)
+                                        .map(|(_, l)| *l)
+                                        .unwrap_or("指定类型");
+                                    filter_parts.push(lbl.to_string());
+                                }
+                                if self.chat_export_member.is_some() {
+                                    filter_parts.push("指定成员".to_string());
+                                }
+                                if !self.chat_export_keyword.trim().is_empty() {
+                                    filter_parts.push("关键词".to_string());
+                                }
+                                let filter_summary = if filter_parts.is_empty() {
+                                    "全部消息".to_string()
+                                } else {
+                                    filter_parts.join(" · ")
+                                };
+                                let filter_active = !filter_parts.is_empty();
+
+                                if export_accordion_header(
+                                    ui,
+                                    content_w,
+                                    "筛选范围",
+                                    &filter_summary,
+                                    filter_active,
+                                    self.chat_export_filters_open,
+                                ) {
+                                    self.chat_export_filters_open = !self.chat_export_filters_open;
+                                    if self.chat_export_filters_open {
+                                        self.chat_export_media_open = false;
                                     }
+                                }
+
+                                if self.chat_export_filters_open {
+                                    ui.add_space(4.0);
+                                    Frame::new()
+                                        .fill(p.bg_app)
+                                        .corner_radius(CornerRadius::same(RADIUS_MD))
+                                        .stroke(Stroke::new(1.0_f32, p.border_hairline))
+                                        .inner_margin(Margin::same(10))
+                                        .show(ui, |ui| {
+                                            let box_w = (content_w - 20.0).max(160.0);
+                                            ui.set_min_width(box_w);
+                                            ui.set_max_width(box_w);
+
+                                            // Date filter
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                                                ui.label(RichText::new("日期").size(11.5).color(p.text_muted));
+                                                for (preset, lbl) in ChatDatePreset::ALL {
+                                                    if filter_pill(ui, lbl, self.chat_export_date_preset == preset)
+                                                    {
+                                                        self.chat_export_date_preset = preset;
+                                                    }
+                                                }
+                                            });
+                                            if self.chat_export_date_preset == ChatDatePreset::Custom {
+                                                let today = Local::now().date_naive();
+                                                let default_start = today - chrono::Duration::days(30);
+                                                ui.add_space(5.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                                                    ui.spacing_mut().interact_size.y = 26.0;
+                                                    ui.label(RichText::new("从").size(11.0).color(p.text_muted));
+                                                    numeric_date_picker(
+                                                        ui,
+                                                        "export_start_ymd",
+                                                        &mut self.chat_export_start_date,
+                                                        default_start,
+                                                    );
+                                                });
+                                                ui.add_space(3.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                                                    ui.spacing_mut().interact_size.y = 26.0;
+                                                    ui.label(RichText::new("至").size(11.0).color(p.text_muted));
+                                                    numeric_date_picker(
+                                                        ui,
+                                                        "export_end_ymd",
+                                                        &mut self.chat_export_end_date,
+                                                        today,
+                                                    );
+                                                });
+                                            }
+
+                                            ui.add_space(5.0);
+                                            // Type filter
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                                                ui.label(RichText::new("类型").size(11.5).color(p.text_muted));
+                                                for (tf, lbl) in ChatTypeFilter::ALL {
+                                                    if filter_pill(ui, lbl, self.chat_export_type == tf) {
+                                                        self.chat_export_type = tf;
+                                                    }
+                                                }
+                                            });
+
+                                            // Group member searchable picker with avatars
+                                            if is_group {
+                                                ui.add_space(5.0);
+                                                render_member_picker(
+                                                    ui,
+                                                    "export_member_picker",
+                                                    box_w,
+                                                    &member_options,
+                                                    &my_wxid,
+                                                    self.db.as_ref(),
+                                                    &mut self.image_cache,
+                                                    &mut self.chat_export_member,
+                                                    &mut self.chat_export_member_picker_open,
+                                                    &mut self.chat_export_member_picker_query,
+                                                );
+                                            }
+
+                                            ui.add_space(5.0);
+                                            styled_input(
+                                                ui,
+                                                &mut self.chat_export_keyword,
+                                                "可选：仅导出包含关键词的消息…",
+                                                box_w,
+                                                false,
+                                            );
+                                        });
+                                }
+
+                                ui.add_space(5.0);
+
+                                // ── Collapsible Accordion 2: Media Export Options ──
+                                let media_summary = if self.export_media.is_all_enabled() {
+                                    "保留全部媒体".to_string()
+                                } else if self.export_media.is_none_enabled() {
+                                    "仅占位符".to_string()
+                                } else {
+                                    let mut items = Vec::new();
+                                    if self.export_media.images { items.push("图"); }
+                                    if self.export_media.videos { items.push("视"); }
+                                    if self.export_media.audio { items.push("语"); }
+                                    if self.export_media.files { items.push("文"); }
+                                    if self.export_media.emojis { items.push("表"); }
+                                    format!("自定义（{}）", items.join("/"))
+                                };
+                                let media_customized = !self.export_media.is_all_enabled();
+
+                                if export_accordion_header(
+                                    ui,
+                                    content_w,
+                                    "媒体文件",
+                                    &media_summary,
+                                    media_customized,
+                                    self.chat_export_media_open,
+                                ) {
+                                    self.chat_export_media_open = !self.chat_export_media_open;
+                                    if self.chat_export_media_open {
+                                        self.chat_export_filters_open = false;
+                                    }
+                                }
+
+                                if self.chat_export_media_open {
+                                    ui.add_space(4.0);
+                                    Frame::new()
+                                        .fill(p.bg_app)
+                                        .corner_radius(CornerRadius::same(RADIUS_MD))
+                                        .stroke(Stroke::new(1.0_f32, p.border_hairline))
+                                        .inner_margin(Margin::same(10))
+                                        .show(ui, |ui| {
+                                            let box_w = (content_w - 20.0).max(160.0);
+                                            ui.set_min_width(box_w);
+                                            ui.set_max_width(box_w);
+
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                                                if filter_pill(ui, "全部媒体", self.export_media.is_all_enabled()) {
+                                                    self.export_media.set_all(true);
+                                                }
+                                                if filter_pill(ui, "仅占位符", self.export_media.is_none_enabled()) {
+                                                    self.export_media.set_all(false);
+                                                }
+                                            });
+                                            ui.add_space(6.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
+                                                ui.checkbox(&mut self.export_media.images, "图片");
+                                                ui.checkbox(&mut self.export_media.videos, "视频");
+                                                ui.checkbox(&mut self.export_media.audio, "语音");
+                                                ui.checkbox(&mut self.export_media.files, "文件");
+                                                ui.checkbox(&mut self.export_media.emojis, "表情");
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(
+                                                    "HTML/PDF/MD/DOCX/JSON 生效，未勾选以占位符替代；TXT/CSV/XLSX 恒为占位符",
+                                                )
+                                                .size(10.5)
+                                                .color(p.text_muted),
+                                            );
+                                        });
+                                }
+
+                                ui.add_space(10.0);
+
+                                // ── 2-Column × 4-Row Compact Format Grid (all 8 visible at once) ──
+                                ui.label(
+                                    RichText::new("点击格式立即导出")
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                );
+                                ui.add_space(5.0);
+                                let gap = 6.0_f32;
+                                let tile_w = ((content_w - gap) / 2.0).floor().max(120.0);
+                                let tile_h = 44.0_f32;
+                                for chunk in ExportFormatChoice::ALL.chunks(2) {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = gap;
+                                        for &fmt in chunk {
+                                            if export_format_tile(ui, tile_w, tile_h, fmt, !self.busy) {
+                                                export_fmt_clicked = Some(fmt);
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(gap);
                                 }
                             });
 
@@ -1618,8 +1820,20 @@ impl FolioApp {
                             );
                         });
 
-                        // Inline export progress / result banner
-                        if self.busy || !self.export_log.is_empty() {
+                        // Inline export progress bar / result banner
+                        if let Some(ref prog) = self.export_progress.clone() {
+                            ui.add_space(8.0);
+                            if crate::ui::pages::export_progress_bar(
+                                ui,
+                                prog,
+                                inner_w,
+                                self.export_cancel.is_some(),
+                            ) && let Some(ref flag) = self.export_cancel
+                            {
+                                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                                self.status_text = "正在取消导出…".to_string();
+                            }
+                        } else if self.busy || !self.export_log.is_empty() {
                             ui.add_space(8.0);
                             let (msg, col) = if self.busy {
                                 (self.status_text.as_str(), p.text_secondary)
@@ -2487,4 +2701,158 @@ impl FolioApp {
             self.chat_search_open = false;
         }
     }
+}
+
+/// Compact clickable accordion row for the single-chat export dropdown.
+fn export_accordion_header(
+    ui: &mut egui::Ui,
+    width: f32,
+    title: &str,
+    summary: &str,
+    highlighted: bool,
+    expanded: bool,
+) -> bool {
+    let p = theme::palette();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let bg = if expanded {
+        p.accent_soft
+    } else if resp.hovered() {
+        p.bg_subtle
+    } else {
+        p.bg_app
+    };
+    let border = if expanded {
+        Stroke::new(1.0_f32, p.accent)
+    } else {
+        Stroke::new(1.0_f32, p.border_hairline)
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS_MD), bg);
+    ui.painter()
+        .rect_stroke(rect, CornerRadius::same(RADIUS_MD), border, StrokeKind::Inside);
+
+    ui.painter().text(
+        pos2(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(12.0),
+        if expanded { p.accent } else { p.text_primary },
+    );
+
+    let sum_clip = Rect::from_min_max(
+        pos2(rect.left() + 72.0, rect.top() + 2.0),
+        pos2(rect.right() - 24.0, rect.bottom() - 2.0),
+    );
+    ui.painter().with_clip_rect(sum_clip).text(
+        pos2(sum_clip.right(), rect.center().y),
+        Align2::RIGHT_CENTER,
+        summary,
+        FontId::proportional(11.5),
+        if highlighted || expanded {
+            p.accent
+        } else {
+            p.text_muted
+        },
+    );
+
+    paint_chevron(
+        ui.painter(),
+        pos2(rect.right() - 12.0, rect.center().y),
+        expanded,
+        if expanded { p.accent } else { p.text_muted },
+    );
+    resp.clicked()
+}
+
+/// Compact 2-column format tile for one-click export inside the single-chat dropdown.
+fn export_format_tile(
+    ui: &mut egui::Ui,
+    width: f32,
+    height: f32,
+    fmt: ExportFormatChoice,
+    enabled: bool,
+) -> bool {
+    let p = theme::palette();
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let bg = if enabled && resp.hovered() {
+        p.accent_soft
+    } else {
+        p.bg_app
+    };
+    let border = if enabled && resp.hovered() {
+        Stroke::new(1.0_f32, p.accent)
+    } else {
+        Stroke::new(1.0_f32, p.border_hairline)
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS_MD), bg);
+    ui.painter()
+        .rect_stroke(rect, CornerRadius::same(RADIUS_MD), border, StrokeKind::Inside);
+
+    let badge_r = Rect::from_min_size(
+        pos2(rect.left() + 8.0, rect.center().y - 9.0),
+        Vec2::new(38.0, 18.0),
+    );
+    ui.painter().rect_filled(
+        badge_r,
+        CornerRadius::same(4),
+        if enabled && resp.hovered() {
+            p.accent
+        } else {
+            p.bg_surface
+        },
+    );
+    ui.painter().text(
+        badge_r.center(),
+        Align2::CENTER_CENTER,
+        fmt.badge(),
+        FontId::monospace(9.5),
+        if !enabled {
+            p.text_muted
+        } else if resp.hovered() {
+            Color32::WHITE
+        } else {
+            p.accent
+        },
+    );
+
+    let (title, desc) = match fmt {
+        ExportFormatChoice::Html => ("HTML 网页", "气泡与图文"),
+        ExportFormatChoice::Pdf => ("PDF 文档", "打印存档"),
+        ExportFormatChoice::Docx => ("Word 文档", "可编辑整理"),
+        ExportFormatChoice::Xlsx => ("Excel 表格", "多列分析"),
+        ExportFormatChoice::Csv => ("CSV 表格", "支持重导入"),
+        ExportFormatChoice::Markdown => ("Markdown", "按日笔记"),
+        ExportFormatChoice::Json => ("JSON 数据", "完整重导入"),
+        ExportFormatChoice::Txt => ("TXT 文本", "轻量纯文本"),
+    };
+    let text_x = badge_r.right() + 7.0;
+    let text_clip = Rect::from_min_max(
+        pos2(text_x, rect.top() + 3.0),
+        pos2(rect.right() - 6.0, rect.bottom() - 3.0),
+    );
+    let painter = ui.painter().with_clip_rect(text_clip);
+    painter.text(
+        pos2(text_x, rect.top() + 14.5),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(12.0),
+        if enabled { p.text_primary } else { p.text_muted },
+    );
+    painter.text(
+        pos2(text_x, rect.bottom() - 12.0),
+        Align2::LEFT_CENTER,
+        desc,
+        FontId::proportional(10.0),
+        p.text_muted,
+    );
+
+    enabled && resp.clicked()
 }

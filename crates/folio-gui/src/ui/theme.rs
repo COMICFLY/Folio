@@ -14,6 +14,7 @@ pub struct Palette {
     pub bg_app: Color32,
     pub bg_sidebar: Color32,
     pub bg_surface: Color32,
+    pub bg_modal: Color32,
     pub bg_subtle: Color32,
     pub bg_input: Color32,
     pub border_hairline: Color32,
@@ -36,67 +37,79 @@ pub struct Palette {
     pub status_err: Color32,
     pub highlight_bg: Color32,
     pub highlight_fg: Color32,
+    pub glass_specular: Color32,
     pub shadow_alpha: u8,
 }
 
-/// Light mode: Warm archival stone paper + Deep Forest Ink.
+const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+    let pr = ((r as u16 * a as u16 + 127) / 255) as u8;
+    let pg = ((g as u16 * a as u16 + 127) / 255) as u8;
+    let pb = ((b as u16 * a as u16 + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(pr, pg, pb, a)
+}
+
+/// Light mode: Crisp Bright Porcelain Glass + Deep Forest Ink (clean luminous white layers with refined OS Acrylic blur).
 pub const LIGHT: Palette = Palette {
-    bg_app: Color32::from_rgb(246, 245, 241),          // #F6F5F1
-    bg_sidebar: Color32::from_rgb(240, 238, 232),      // #F0EEE8
-    bg_surface: Color32::from_rgb(255, 255, 255),      // #FFFFFF
-    bg_subtle: Color32::from_rgb(235, 232, 224),       // #EBE8E0
-    bg_input: Color32::from_rgb(250, 249, 246),        // #FAF9F6
-    border_hairline: Color32::from_rgb(227, 223, 214), // #E3DFD6
-    border_strong: Color32::from_rgb(205, 200, 189),   // #CDC8BD
-    text_primary: Color32::from_rgb(28, 25, 23),       // #1C1917
-    text_secondary: Color32::from_rgb(87, 83, 78),     // #57534E
-    text_muted: Color32::from_rgb(140, 134, 126),      // #8C867E
-    accent: Color32::from_rgb(30, 107, 75),            // #1E6B4B
-    accent_hover: Color32::from_rgb(23, 89, 61),       // #17593D
-    accent_soft: Color32::from_rgb(232, 243, 237),     // #E8F3ED
-    bubble_me: Color32::from_rgb(226, 242, 233),       // #E2F2E9
-    bubble_me_border: Color32::from_rgb(202, 226, 213),// #CAE2D5
-    quote_me_bg: Color32::from_rgb(211, 232, 220),     // #D3E8DC
-    service_bg: Color32::from_rgb(241, 236, 224),      // #F1ECE0
-    service_fg: Color32::from_rgb(138, 102, 52),       // #8A6634
-    chart_bar_muted: Color32::from_rgb(209, 204, 193), // #D1CCC1
-    status_ok: Color32::from_rgb(34, 134, 88),
-    status_busy: Color32::from_rgb(194, 124, 32),
-    status_idle: Color32::from_rgb(168, 162, 152),
-    status_err: Color32::from_rgb(185, 58, 50),
-    highlight_bg: Color32::from_rgb(252, 232, 162),    // warm archival highlighter gold
-    highlight_fg: Color32::from_rgb(28, 25, 23),
-    shadow_alpha: 26,
+    bg_app: rgba(250, 251, 252, 236),
+    bg_sidebar: rgba(246, 248, 250, 216),
+    bg_surface: rgba(255, 255, 255, 248),
+    bg_modal: rgba(255, 255, 255, 252),
+    bg_subtle: rgba(242, 244, 247, 238),
+    bg_input: rgba(255, 255, 255, 248),
+    border_hairline: rgba(226, 230, 236, 215),
+    border_strong: rgba(203, 210, 219, 230),
+    text_primary: Color32::from_rgb(24, 27, 32),
+    text_secondary: Color32::from_rgb(82, 88, 98),
+    text_muted: Color32::from_rgb(134, 142, 154),
+    accent: Color32::from_rgb(24, 122, 82),
+    accent_hover: Color32::from_rgb(19, 102, 68),
+    accent_soft: rgba(226, 244, 235, 240),
+    bubble_me: rgba(226, 245, 235, 245),
+    bubble_me_border: rgba(192, 224, 208, 225),
+    quote_me_bg: rgba(212, 236, 223, 235),
+    service_bg: rgba(245, 240, 228, 240),
+    service_fg: Color32::from_rgb(138, 102, 52),
+    chart_bar_muted: Color32::from_rgb(214, 220, 228),
+    status_ok: Color32::from_rgb(28, 142, 92),
+    status_busy: Color32::from_rgb(198, 126, 28),
+    status_idle: Color32::from_rgb(164, 170, 180),
+    status_err: Color32::from_rgb(192, 58, 50),
+    highlight_bg: Color32::from_rgb(254, 236, 168),
+    highlight_fg: Color32::from_rgb(24, 27, 32),
+    glass_specular: rgba(255, 255, 255, 220),
+    shadow_alpha: 18,
 };
 
-/// Dark mode: Warm pine-soot charcoal (harmonious twin of Warm Stone) + Luminous Moss Forest Ink.
+/// Dark mode: Frosted Pine-Soot Charcoal + Luminous Moss Forest Ink (translucent layers for OS Acrylic blur).
 pub const DARK: Palette = Palette {
-    bg_app: Color32::from_rgb(23, 22, 20),             // #171614
-    bg_sidebar: Color32::from_rgb(29, 28, 25),         // #1D1C19
-    bg_surface: Color32::from_rgb(36, 34, 31),         // #24221F
-    bg_subtle: Color32::from_rgb(46, 43, 39),          // #2E2B27
-    bg_input: Color32::from_rgb(27, 26, 23),           // #1B1A17
-    border_hairline: Color32::from_rgb(54, 51, 46),    // #36332E
-    border_strong: Color32::from_rgb(74, 70, 63),      // #4A463F
+    bg_app: rgba(22, 21, 19, 202),
+    bg_sidebar: rgba(28, 27, 24, 184),
+    bg_surface: rgba(38, 36, 33, 218),
+    bg_modal: rgba(28, 27, 24, 246),
+    bg_subtle: rgba(52, 49, 44, 198),
+    bg_input: rgba(28, 27, 24, 216),
+    border_hairline: rgba(82, 78, 70, 120),
+    border_strong: rgba(106, 100, 90, 165),
     text_primary: Color32::from_rgb(239, 236, 230),    // #EFECE6
     text_secondary: Color32::from_rgb(184, 178, 168),  // #B8B2A8
-    text_muted: Color32::from_rgb(134, 128, 118),      // #868076
+    text_muted: Color32::from_rgb(138, 132, 122),
     accent: Color32::from_rgb(66, 163, 120),           // #42A378
     accent_hover: Color32::from_rgb(82, 181, 137),     // #52B589
-    accent_soft: Color32::from_rgb(29, 52, 41),        // #1D3429
-    bubble_me: Color32::from_rgb(29, 58, 45),          // #1D3A2D
-    bubble_me_border: Color32::from_rgb(44, 82, 64),   // #2C5240
-    quote_me_bg: Color32::from_rgb(23, 46, 36),        // #172E24
-    service_bg: Color32::from_rgb(54, 46, 33),         // #362E21
+    accent_soft: rgba(29, 58, 44, 210),
+    bubble_me: rgba(29, 60, 46, 224),
+    bubble_me_border: rgba(52, 96, 74, 185),
+    quote_me_bg: rgba(23, 46, 36, 215),
+    service_bg: rgba(54, 46, 33, 215),
     service_fg: Color32::from_rgb(218, 181, 122),      // #DAB57A
-    chart_bar_muted: Color32::from_rgb(72, 68, 61),    // #48443D
+    chart_bar_muted: Color32::from_rgb(76, 72, 65),
     status_ok: Color32::from_rgb(66, 163, 120),
     status_busy: Color32::from_rgb(219, 154, 58),
     status_idle: Color32::from_rgb(122, 116, 108),
     status_err: Color32::from_rgb(224, 92, 82),
     highlight_bg: Color32::from_rgb(92, 74, 28),       // warm ochre highlight on charcoal
     highlight_fg: Color32::from_rgb(255, 236, 173),
-    shadow_alpha: 110,
+    glass_specular: rgba(255, 255, 255, 26),
+    shadow_alpha: 96,
 };
 
 // Radii (nested scale on 4px grid)
@@ -232,8 +245,8 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     visuals.window_stroke = Stroke::new(1.0_f32, p.border_hairline);
     visuals.window_corner_radius = CornerRadius::same(RADIUS_LG);
     visuals.window_shadow = Shadow {
-        offset: [0, 4],
-        blur: 14,
+        offset: [0, 6],
+        blur: 18,
         spread: 0,
         color: Color32::from_black_alpha(p.shadow_alpha),
     };
@@ -286,10 +299,16 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
 pub fn fixed_card(ui: &mut egui::Ui, width: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
     let p = palette();
     let inner_w = (width - 40.0).max(120.0);
-    Frame::new()
+    let resp = Frame::new()
         .fill(p.bg_surface)
         .corner_radius(CornerRadius::same(RADIUS_LG))
         .stroke(Stroke::new(1.0_f32, p.border_hairline))
+        .shadow(Shadow {
+            offset: [0, 3],
+            blur: 12,
+            spread: 0,
+            color: Color32::from_black_alpha(p.shadow_alpha),
+        })
         .inner_margin(Margin::same(20))
         .show(ui, |ui| {
             ui.allocate_ui_with_layout(
@@ -302,6 +321,17 @@ pub fn fixed_card(ui: &mut egui::Ui, width: f32, add_contents: impl FnOnce(&mut 
                 },
             );
         });
+    let r = resp.response.rect;
+    let inset = RADIUS_LG as f32;
+    if r.width() > inset * 2.0 + 4.0 {
+        ui.painter().line_segment(
+            [
+                egui::pos2(r.left() + inset, r.top() + 1.0),
+                egui::pos2(r.right() - inset, r.top() + 1.0),
+            ],
+            Stroke::new(1.0_f32, p.glass_specular),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

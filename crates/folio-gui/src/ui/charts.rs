@@ -314,13 +314,14 @@ pub(crate) fn month_to_date_bounds(ym: &str) -> Option<(String, String)> {
 }
 
 /// Interactive monthly trend vertical bar chart with Y-axis ticks, rich hover details,
-/// click-to-jump monthly ranking, and customizable date-range controls below the chart.
+/// click-to-toggle monthly ranking (keeping all other months visible), and customizable date-range controls.
 /// Returns `Some("YYYY-MM")` when the user clicks a month bar.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_monthly_chart(
     ui: &mut egui::Ui,
     id_salt: &str,
     monthly: &[(String, usize)],
+    selected_month: Option<&str>,
     chart_w: f32,
     chart_h: f32,
     range: &mut MonthlyChartRange,
@@ -442,14 +443,16 @@ pub(crate) fn paint_monthly_chart(
                 pos2(cx - bar_w * 0.5, plot.bottom() - bh),
                 pos2(cx + bar_w * 0.5, plot.bottom()),
             );
+            let is_selected = selected_month.is_some_and(|sm| sm == ym.as_str());
+            let has_selection = selected_month.is_some();
+            let is_peak = i == peak_idx && *cnt > 0;
             let is_hovered = hover_pos.is_some_and(|hp| {
                 hp.x >= cx - slot_w * 0.5
                     && hp.x < cx + slot_w * 0.5
                     && hp.y >= plot.top() - 8.0
                     && hp.y <= plot.bottom() + 4.0
             });
-            if is_hovered {
-                hovered_idx = Some(i);
+            if is_selected {
                 ui.painter().rect_filled(
                     Rect::from_min_max(
                         pos2(cx - slot_w * 0.45, plot.top()),
@@ -458,34 +461,66 @@ pub(crate) fn paint_monthly_chart(
                     CornerRadius::same(3),
                     p.accent_soft,
                 );
+            } else if is_hovered {
+                ui.painter().rect_filled(
+                    Rect::from_min_max(
+                        pos2(cx - slot_w * 0.45, plot.top()),
+                        pos2(cx + slot_w * 0.45, plot.bottom()),
+                    ),
+                    CornerRadius::same(3),
+                    p.bg_subtle,
+                );
             }
-            let fill = if is_hovered {
+            if is_hovered {
+                hovered_idx = Some(i);
+            }
+            // Clear visual hierarchy:
+            // - Selected month = accent green (unmistakable selection state)
+            // - Hovered unselected month = secondary neutral highlight
+            // - Unselected months (including peak) = muted neutral bar (dimmed slightly when another month is selected)
+            // - Peak month gets a distinct tiny warm-amber dot above the bar, never sharing the green selection color
+            let fill = if is_selected {
                 p.accent
-            } else if i == peak_idx && *cnt > 0 {
-                p.accent
+            } else if is_hovered {
+                p.text_secondary
+            } else if has_selection {
+                Color32::from_rgba_unmultiplied(
+                    p.chart_bar_muted.r(),
+                    p.chart_bar_muted.g(),
+                    p.chart_bar_muted.b(),
+                    145,
+                )
             } else {
                 p.chart_bar_muted
             };
             ui.painter().rect_filled(bar_r, CornerRadius::same(3), fill);
 
-            if is_hovered {
-                ui.painter().text(
-                    pos2(cx, (bar_r.top() - 6.0).max(rect.top() + 8.0)),
-                    Align2::CENTER_CENTER,
-                    format_compact_num(*cnt),
-                    FontId::monospace(10.0),
-                    p.accent,
+            if is_peak && !is_selected && !is_hovered {
+                ui.painter().circle_filled(
+                    pos2(cx, (bar_r.top() - 5.0).max(rect.top() + 6.0)),
+                    2.5,
+                    p.status_busy,
                 );
             }
 
-            if i % label_step == 0 || i + 1 == n {
+            if is_hovered || is_selected {
+                ui.painter().text(
+                    pos2(cx, (bar_r.top() - 7.0).max(rect.top() + 8.0)),
+                    Align2::CENTER_CENTER,
+                    format_compact_num(*cnt),
+                    FontId::monospace(10.0),
+                    if is_selected { p.accent } else { p.text_primary },
+                );
+            }
+
+            if i % label_step == 0 || i + 1 == n || is_selected {
                 let short = if ym.len() >= 7 { &ym[2..7] } else { ym.as_str() };
                 ui.painter().text(
                     pos2(cx, plot.bottom() + 12.0),
                     Align2::CENTER_CENTER,
                     short,
                     FontId::monospace(9.5),
-                    p.text_muted,
+                    if is_selected { p.accent } else { p.text_muted },
                 );
             }
         }
@@ -493,10 +528,16 @@ pub(crate) fn paint_monthly_chart(
         if let Some(hi) = hovered_idx {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             let (ym, cnt) = slice[hi];
+            let is_sel = selected_month.is_some_and(|sm| sm == ym.as_str());
             let pct = if total_in_range > 0 {
                 *cnt as f32 * 100.0 / total_in_range as f32
             } else {
                 0.0
+            };
+            let peak_tag = if hi == peak_idx && *cnt > 0 {
+                " · 峰值月"
+            } else {
+                ""
             };
             let mom_line = if hi > 0 {
                 let prev = slice[hi - 1].1;
@@ -510,11 +551,16 @@ pub(crate) fn paint_monthly_chart(
             } else {
                 String::new()
             };
+            let action_hint = if is_sel {
+                "当前已选中 · 再次点击取消筛选"
+            } else {
+                "点击查看该月排行（其他月份保持可见）"
+            };
             if resp.clicked() {
                 clicked_month = Some(ym.clone());
             }
             resp.on_hover_text(format!(
-                "{ym}\n消息数：{cnt} 条（占当前范围 {pct:.1}%）{mom_line}\n点击查看该月统计排行榜"
+                "{ym}{peak_tag}\n消息数：{cnt} 条（占当前范围 {pct:.1}%）{mom_line}\n{action_hint}"
             ));
         }
     }
