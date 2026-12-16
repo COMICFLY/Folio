@@ -2459,15 +2459,16 @@ fn parse_csv_messages(text: &str) -> Result<Vec<Message>, String> {
             names.iter().any(|n| hl == *n)
         })
     };
-    let idx_id = col_idx(&["localid", "id"]);
-    let idx_type = col_idx(&["type", "类型"]);
-    let idx_sender_flag = col_idx(&["issender", "is_sender"]);
-    let idx_ts = col_idx(&["createtime", "timestamp"]);
-    let idx_str_time = col_idx(&["strtime", "time", "时间"]);
-    let idx_sender = col_idx(&["sender", "sender_id"]);
-    let idx_name = col_idx(&["displayname", "nickname", "昵称"]);
+    let idx_id = col_idx(&["local_id", "localid", "id"]);
+    let idx_type = col_idx(&["msg_type", "type", "类型"]);
+    let idx_sender_flag = col_idx(&["is_sender", "issender", "是否发送"]);
+    let idx_ts = col_idx(&["timestamp", "createtime", "时间戳"]);
+    let idx_str_time = col_idx(&["str_time", "strtime", "time", "时间"]);
+    let idx_sender = col_idx(&["sender_id", "sender", "发送者id"]);
+    let idx_name = col_idx(&["display_name", "displayname", "nickname", "发送者昵称", "昵称"]);
+    let idx_payload = col_idx(&["payload_json", "payload", "结构化数据"]);
     let idx_content = col_idx(&["content", "内容"]).ok_or_else(|| {
-        "CSV 缺少 Content 列（请使用 Folio/MemoTrace 导出的 CSV）".to_string()
+        "CSV 缺少 content / 内容列（请使用 Folio/MemoTrace 导出的 CSV）".to_string()
     })?;
 
     let mut msgs = Vec::with_capacity(rows.len() - 1);
@@ -2479,7 +2480,7 @@ fn parse_csv_messages(text: &str) -> Result<Vec<Message>, String> {
         };
         let local_id = get(idx_id).trim().parse::<i64>().unwrap_or((i + 1) as i64);
         let is_sender_str = get(idx_sender_flag).trim().to_ascii_lowercase();
-        let is_sender = is_sender_str == "1" || is_sender_str == "true";
+        let is_sender = matches!(is_sender_str.as_str(), "1" | "true" | "发送" | "是");
         let str_time = get(idx_str_time).trim().to_string();
         let timestamp = get(idx_ts)
             .trim()
@@ -2497,19 +2498,14 @@ fn parse_csv_messages(text: &str) -> Result<Vec<Message>, String> {
         } else {
             Message::format_timestamp(timestamp)
         };
-        let type_str = get(idx_type).trim();
-        let msg_type = match type_str {
-            "系统消息" | "系统" => MessageType::System,
-            "拍一拍" => MessageType::Pat,
-            "图片" => MessageType::Image,
-            "语音" => MessageType::Audio,
-            "视频" => MessageType::Video,
-            "文件" => MessageType::File,
-            "链接" | "链接卡片" => MessageType::LinkMessage,
-            _ => MessageType::Text,
-        };
+        let msg_type = MessageType::from_label(get(idx_type));
         let content = r.get(idx_content).cloned().unwrap_or_default();
-        let payload = if matches!(msg_type, MessageType::System) {
+        let payload_raw = get(idx_payload).trim();
+        let payload = if !payload_raw.is_empty()
+            && let Ok(parsed) = serde_json::from_str::<wx_core::MessagePayload>(payload_raw)
+        {
+            parsed
+        } else if matches!(msg_type, MessageType::System | MessageType::Pat) {
             wx_core::MessagePayload::System { content }
         } else {
             wx_core::MessagePayload::Text { content }
@@ -2523,11 +2519,7 @@ fn parse_csv_messages(text: &str) -> Result<Vec<Message>, String> {
             sort_seq: timestamp * 1000 + (i as i64 % 1000),
             timestamp,
             str_time: formatted_time,
-            msg_type: if matches!(msg_type, MessageType::System) {
-                MessageType::System
-            } else {
-                MessageType::Text
-            },
+            msg_type,
             talker_id: String::new(),
             is_sender,
             sender_id,

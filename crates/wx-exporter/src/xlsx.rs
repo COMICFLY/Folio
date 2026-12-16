@@ -4,7 +4,7 @@
 use crate::{ExportOptions, Exporter, sanitize_filename};
 use rust_xlsxwriter::{Color, Format, Workbook};
 use std::path::PathBuf;
-use wx_core::{Contact, Message, MessagePayload, Result, WxError};
+use wx_core::{Contact, Message, Result, WxError};
 
 pub struct XlsxExporter;
 
@@ -31,21 +31,23 @@ impl Exporter for XlsxExporter {
             .map_err(|e| WxError::Export(e.to_string()))?;
 
         let headers = [
-            "localId",
-            "时间",
+            "local_id",
+            "talker_id",
             "类型",
             "是否发送",
+            "时间戳",
+            "时间",
             "发送者ID",
             "发送者昵称",
             "内容",
-            "备注/链接",
+            "结构化数据",
         ];
         for (col, title) in headers.iter().enumerate() {
             sheet
                 .write_string_with_format(0, col as u16, *title, &header_fmt)
                 .map_err(|e| WxError::Export(e.to_string()))?;
         }
-        let widths = [10.0, 20.0, 12.0, 10.0, 24.0, 18.0, 60.0, 32.0];
+        let widths = [10.0, 22.0, 12.0, 10.0, 14.0, 20.0, 24.0, 18.0, 60.0, 36.0];
         for (col, w) in widths.iter().enumerate() {
             let _ = sheet.set_column_width(col as u16, *w);
         }
@@ -53,22 +55,17 @@ impl Exporter for XlsxExporter {
         for (i, m) in messages.iter().enumerate() {
             let row = (i + 1) as u32;
             let _ = sheet.write_number(row, 0, m.local_id as f64);
-            let _ = sheet.write_string(row, 1, &m.str_time);
+            let _ = sheet.write_string(row, 1, &m.talker_id);
             let _ = sheet.write_string(row, 2, m.msg_type.zh_name());
             let _ = sheet.write_string(row, 3, if m.is_sender { "发送" } else { "接收" });
-            let _ = sheet.write_string(row, 4, &m.sender_id);
-            let _ = sheet.write_string(row, 5, &m.display_name);
-            let _ = sheet.write_string_with_format(row, 6, m.to_text(), &wrap_fmt);
+            let _ = sheet.write_number(row, 4, m.timestamp as f64);
+            let _ = sheet.write_string(row, 5, &m.str_time);
+            let _ = sheet.write_string(row, 6, &m.sender_id);
+            let _ = sheet.write_string(row, 7, &m.display_name);
+            let _ = sheet.write_string_with_format(row, 8, m.to_text(), &wrap_fmt);
 
-            let extra = match &m.payload {
-                MessagePayload::Link { href, .. } => href.as_str(),
-                MessagePayload::Emoji { url, .. } => url.as_str(),
-                MessagePayload::File { file_name, .. } => file_name.as_str(),
-                _ => "",
-            };
-            if !extra.is_empty() {
-                let _ = sheet.write_string(row, 7, extra);
-            }
+            let payload_json = serde_json::to_string(&m.payload).unwrap_or_default();
+            let _ = sheet.write_string(row, 9, &payload_json);
         }
 
         // Optional second sheet for chatroom members (mirrors `add_member_info`)

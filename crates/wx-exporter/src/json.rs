@@ -1,10 +1,30 @@
 use crate::{ExportOptions, Exporter, sanitize_filename};
+use chrono::Local;
 use serde::Serialize;
 use std::path::PathBuf;
 use wx_core::{Contact, Message, Result, WxError};
 
-/// Mirrors `exporter.exporter_json.{JsonStrategy, JsonExporter}` for raw JSON and
-/// LLM fine-tuning dataset generation (ShareGPT / Alpaca conversation chunking).
+/// Standardized Folio lossless JSON archive envelope (schema v1).
+#[derive(Serialize)]
+struct FolioArchiveContact<'a> {
+    wxid: &'a str,
+    remark: &'a str,
+    nickname: &'a str,
+    is_chatroom: bool,
+}
+
+#[derive(Serialize)]
+struct FolioArchiveEnvelope<'a> {
+    schema_version: u32,
+    app: &'static str,
+    exported_at: String,
+    name: &'a str,
+    contact: FolioArchiveContact<'a>,
+    messages: &'a [Message],
+}
+
+/// Mirrors `exporter.exporter_json.{JsonStrategy, JsonExporter}` for lossless Folio JSON
+/// archive export and LLM fine-tuning dataset generation (ShareGPT / Alpaca chunking).
 #[derive(Debug, Clone, Copy, Default)]
 pub enum ChunkStrategy {
     #[default]
@@ -43,8 +63,23 @@ impl Exporter for JsonExporter {
         let out_path = options.output_dir.join(format!("{base}.json"));
 
         let json_str = match self.strategy {
-            ChunkStrategy::Raw => serde_json::to_string_pretty(messages)
-                .map_err(|e| WxError::Export(e.to_string()))?,
+            ChunkStrategy::Raw => {
+                let envelope = FolioArchiveEnvelope {
+                    schema_version: 1,
+                    app: "Folio",
+                    exported_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                    name: contact.display_name(),
+                    contact: FolioArchiveContact {
+                        wxid: &contact.wxid,
+                        remark: &contact.remark,
+                        nickname: &contact.nickname,
+                        is_chatroom: contact.is_chatroom(),
+                    },
+                    messages,
+                };
+                serde_json::to_string_pretty(&envelope)
+                    .map_err(|e| WxError::Export(e.to_string()))?
+            }
             ChunkStrategy::ByIntervalSeconds(max_gap) => {
                 let groups = split_by_interval(messages, max_gap);
                 let samples = self.build_samples(&groups);

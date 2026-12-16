@@ -3871,6 +3871,7 @@ dependencies = [
 name = "wx-exporter"
 version = "0.3.0"
 dependencies = [
+ "chrono",
  "rust_xlsxwriter",
  "serde",
  "serde_json",

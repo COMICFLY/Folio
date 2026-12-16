@@ -133,3 +133,86 @@ pub fn ensure_parent(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wx_core::MessagePayload;
+
+    #[test]
+    fn json_and_csv_export_preserve_types_and_payloads() {
+        let dir = std::env::temp_dir().join("folio_exporter_roundtrip_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let contact = Contact {
+            wxid: "wxid_demo".into(),
+            nickname: "Demo".into(),
+            ..Default::default()
+        };
+        let msgs = vec![
+            Message {
+                local_id: 1,
+                server_id: 1,
+                sort_seq: 1,
+                timestamp: 1700000000,
+                str_time: "2023-11-15 06:13:20".into(),
+                msg_type: MessageType::LinkMessage,
+                talker_id: "wxid_demo".into(),
+                is_sender: true,
+                sender_id: "me".into(),
+                display_name: "Me".into(),
+                avatar_src: String::new(),
+                status: 0,
+                payload: MessagePayload::Link {
+                    title: "Example".into(),
+                    description: "Desc".into(),
+                    href: "https://example.com".into(),
+                    app_name: "Web".into(),
+                    app_id: String::new(),
+                    cover_url: String::new(),
+                },
+                xml_content: String::new(),
+            },
+            Message {
+                local_id: 2,
+                server_id: 2,
+                sort_seq: 2,
+                timestamp: 1700000060,
+                str_time: "2023-11-15 06:14:20".into(),
+                msg_type: MessageType::Pat,
+                talker_id: "wxid_demo".into(),
+                is_sender: false,
+                sender_id: "wxid_demo".into(),
+                display_name: "Demo".into(),
+                avatar_src: String::new(),
+                status: 0,
+                payload: MessagePayload::System {
+                    content: "Demo 拍了拍 我".into(),
+                },
+                xml_content: String::new(),
+            },
+        ];
+        let opts = ExportOptions {
+            output_dir: dir.clone(),
+            ..Default::default()
+        };
+
+        let json_path = export_messages(ExportFormat::Json, &contact, &msgs, &opts).unwrap();
+        let raw_json = std::fs::read_to_string(&json_path).unwrap();
+        let val: serde_json::Value = serde_json::from_str(&raw_json).unwrap();
+        assert_eq!(val["schema_version"], 1);
+        assert_eq!(val["name"], "Demo");
+        let parsed: Vec<Message> = serde_json::from_value(val["messages"].clone()).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].msg_type, MessageType::LinkMessage);
+        assert_eq!(parsed[1].msg_type, MessageType::Pat);
+
+        let csv_path = export_messages(ExportFormat::Csv, &contact, &msgs, &opts).unwrap();
+        let raw_csv = std::fs::read_to_string(&csv_path).unwrap();
+        assert!(raw_csv.contains("local_id,talker_id,msg_type,is_sender,timestamp,str_time,sender_id,display_name,content,payload_json"));
+        assert!(raw_csv.contains("https://example.com"));
+        assert_eq!(MessageType::from_label(MessageType::LinkMessage.zh_name()), MessageType::LinkMessage);
+        assert_eq!(MessageType::from_label(MessageType::Pat.zh_name()), MessageType::Pat);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

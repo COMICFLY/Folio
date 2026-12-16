@@ -88,6 +88,54 @@ impl MessageType {
             Self::Pat => "拍一拍",
         }
     }
+
+    /// Parse a canonical Chinese label, legacy alias, or English enum name back into `MessageType`.
+    pub fn from_label(label: &str) -> Self {
+        let s = label.trim();
+        match s {
+            "文本" => Self::Text,
+            "图片" => Self::Image,
+            "视频" => Self::Video,
+            "语音" => Self::Audio,
+            "表情包" | "表情" => Self::Emoji,
+            "音视频通话" | "通话" => Self::Voip,
+            "文件" => Self::File,
+            "位置分享" | "位置" => Self::Position,
+            "分享链接" | "链接" | "链接卡片" => Self::LinkMessage,
+            "红包" => Self::RedEnvelope,
+            "转账" => Self::Transfer,
+            "引用消息" | "引用" => Self::Quote,
+            "合并转发的聊天记录" | "合并转发" | "合并记录" => Self::MergedMessages,
+            "名片" => Self::BusinessCard,
+            "系统消息" | "系统" => Self::System,
+            "视频号" => Self::WeChatVideo,
+            "笔记" => Self::FavNote,
+            "拍一拍" => Self::Pat,
+            "未知类型" => Self::Unknown,
+            other => match other.to_ascii_lowercase().as_str() {
+                "text" => Self::Text,
+                "image" => Self::Image,
+                "video" => Self::Video,
+                "audio" => Self::Audio,
+                "emoji" => Self::Emoji,
+                "voip" => Self::Voip,
+                "file" => Self::File,
+                "position" => Self::Position,
+                "linkmessage" | "link" => Self::LinkMessage,
+                "redenvelope" => Self::RedEnvelope,
+                "transfer" => Self::Transfer,
+                "quote" => Self::Quote,
+                "mergedmessages" | "merged" => Self::MergedMessages,
+                "businesscard" => Self::BusinessCard,
+                "openimbcard" => Self::OpenImBCard,
+                "system" => Self::System,
+                "wechatvideo" => Self::WeChatVideo,
+                "favnote" => Self::FavNote,
+                "pat" => Self::Pat,
+                _ => Self::Text,
+            },
+        }
+    }
 }
 
 /// Strongly-typed algebraic replacement for the 18 Python `Message` subclasses.
@@ -347,7 +395,7 @@ pub struct Message {
     pub avatar_src: String,
     pub status: i32,
     pub payload: MessagePayload,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub xml_content: String,
 }
 
